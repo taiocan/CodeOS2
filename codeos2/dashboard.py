@@ -2,11 +2,13 @@
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sqlite3
 import time
 from urllib.parse import parse_qs, urlsplit
 
+PORT = int(os.environ.get("CODEOS2_PORT", "8767"))
 DATABASE = Path(".codeos2/events.sqlite3")
 
 
@@ -24,7 +26,7 @@ def record(layer, **payload):
 
 class Dashboard(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.headers.get("Host") not in {"127.0.0.1:8765", "localhost:8765"}:
+        if self.headers.get("Host") not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}:
             self.send_error(403)
             return
         url = urlsplit(self.path)
@@ -63,4 +65,4 @@ class Dashboard(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", 8765), Dashboard).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", PORT), Dashboard).serve_forever()

@@ -12,7 +12,7 @@ python3 -m unittest discover -s tests
 python3 -m codeos2.dashboard
 ```
 
-Open http://127.0.0.1:8765. From a separate terminal, `python3 -m codeos2.watch RUN_ID` records live GitHub job observations. The journal lives under `.codeos2/`.
+Open http://127.0.0.1:8767. From a separate terminal, `python3 -m codeos2.watch RUN_ID` records live GitHub job observations. The journal lives under `.codeos2/`.
 
 ## GitHub bootstrap
 
