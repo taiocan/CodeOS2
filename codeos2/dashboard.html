@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CodeOS2</title>
+<style>
+body{background:#121820;color:#e5edf5;font:16px system-ui;margin:5vw}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
+section{padding:16px;background:#1e2834;border-radius:8px;overflow-wrap:anywhere}
+li{margin-block:8px} #connection{color:#92cfd2}
+</style>
+<h1>CodeOS2</h1>
+<p id="connection" role="status">Connecting to local evidence</p>
+<main>
+<section><h2>Direction</h2><ul id="direction"></ul></section>
+<section><h2>Intelligence</h2><ul id="intelligence"></ul></section>
+<section><h2>Trust</h2><ul id="trust"></ul></section>
+</main>
+<script>
+const connection = document.querySelector('#connection');
+const events = new EventSource('/events');
+events.onopen = () => connection.textContent = 'Connected';
+events.onerror = () => connection.textContent = 'Disconnected · displayed evidence may be stale';
+events.onmessage = ({data}) => {
+  const {ts, layer, ...details} = JSON.parse(data);
+  const target = document.getElementById(layer);
+  if (!target) return;
+  const item = document.createElement('li');
+  item.textContent = new Date(ts * 1000).toLocaleTimeString() + ' · ' +
+    Object.entries(details).map(([field, value]) => field + ' ' + value).join(' · ');
+  target.prepend(item);
+};
+</script>
+</html>

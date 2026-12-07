@@ -1,0 +1,73 @@
+name: Independent acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        required: true
+      candidate:
+        required: true
+      mode:
+        type: choice
+        options: [product, maintenance]
+        default: product
+
+permissions:
+  contents: read
+
+concurrency:
+  group: authoritative-acceptance
+  cancel-in-progress: false
+
+env:
+  PROJECT: ${{ inputs.project }}
+  CANDIDATE: ${{ inputs.candidate }}
+  MODE: ${{ inputs.mode }}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags origin "$CANDIDATE"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          python3 -m codeos2.accept verify "$PROJECT" "$GITHUB_SHA" "$CANDIDATE" receipt.json --mode "$MODE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: acceptance-${{ github.run_attempt }}
+          path: receipt.json
+
+  promote:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: promotion
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: acceptance-${{ github.run_attempt }}
+          path: evidence
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        id: app
+        with:
+          app-id: ${{ vars.PROMOTION_APP_ID }}
+          private-key: ${{ secrets.PROMOTION_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags origin "$CANDIDATE"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)"
+          python3 -m codeos2.accept promote "$PROJECT" "$GITHUB_SHA" "$CANDIDATE" evidence/receipt.json --mode "$MODE"

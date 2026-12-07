@@ -54,6 +54,12 @@ def inspect(project, base, candidate, mode):
                "authority": git("rev-parse", f"{base}:{authority}"),
                "contract": git("rev-parse", f"{base}:{prefix}/contract.json"),
                "runtime": contract["runtime"], "results": {}}
+    if mode == "maintenance":
+        proposed = json.loads(git("show", f"{candidate}:{prefix}/contract.json"))
+        require(proposed["checks"], "At least one proposed check is required")
+        require(proposed["entry"] == contract["entry"] and proposed["runtime"] == contract["runtime"],
+                "Runtime changes need separate framework maintenance")
+        receipt["proposed_checks"] = proposed["checks"]
     return contract, product, authority, receipt
 
 
@@ -90,7 +96,7 @@ def verify(contract, product, authority, receipt):
             suites.append(root / "proposed")
             export_tree(receipt["candidate"], authority, suites[-1])
         for suite in suites:
-            for case in contract["checks"]:
+            for case in receipt.get("proposed_checks", contract["checks"]) if suite.name == "proposed" else contract["checks"]:
                 key = f"{suite.name}/{case}"
                 try:
                     exercise(runtime, root / "product", suite, case, contract["entry"])
@@ -129,11 +135,17 @@ def run_case(runtime, product, suite, case, entry, name, common, observations):
         call("docker", "volume", "rm", name)
 
 
-def promote(contract, expected, receipt_path):
-    actual = json.loads(receipt_path.read_text())
-    suites = ["approved", "proposed"] if expected["mode"] == "maintenance" else ["approved"]
-    expected["results"] = {f"{suite}/{case}": "pass" for suite in suites for case in contract["checks"]}
+def validate_receipt(contract, expected, actual):
+    suites = {"approved": contract["checks"]}
+    if expected["mode"] == "maintenance":
+        suites["proposed"] = expected["proposed_checks"]
+    expected = {**expected, "results": {f"{suite}/{case}": "pass" for suite, cases in suites.items() for case in cases}}
     require(actual == expected, "Receipt does not establish all mandatory results for this candidate")
+    return expected
+
+
+def promote(contract, expected, receipt_path):
+    validate_receipt(contract, expected, json.loads(receipt_path.read_text()))
     remote = git("ls-remote", "origin", "refs/heads/main").split()[0]
     if remote == expected["candidate"]:
         return
@@ -154,8 +166,10 @@ def main():
     if args.action == "promote":
         promote(contract, receipt, args.receipt)
     else:
-        verify(contract, product, authority, receipt)
-        args.receipt.write_text(json.dumps(receipt, indent=2))
+        try:
+            verify(contract, product, authority, receipt)
+        finally:
+            args.receipt.write_text(json.dumps(receipt, indent=2))
         require(all(result == "pass" for result in receipt["results"].values()), "Mandatory verification failed")
 
 
