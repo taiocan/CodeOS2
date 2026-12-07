@@ -1,0 +1,65 @@
+"""Black-box checks with the verifier's own persistent observations."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import sys
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+def request(path, data=None):
+    query = Request("http://127.0.0.1:8080" + path,
+                    data=None if data is None else json.dumps(data).encode(),
+                    headers={"Content-Type": "application/json"})
+    try:
+        response = urlopen(query, timeout=4)
+    except HTTPError as error:
+        response = error
+    with response:
+        return response.status, json.loads(response.read(4096))
+
+
+def reserve(key, quantity=1):
+    return request("/reservations", {"key": key, "quantity": quantity})
+
+
+def race(keys):
+    with ThreadPoolExecutor(max_workers=len(keys)) as executor:
+        return list(executor.map(reserve, keys))
+
+
+def check(case, phase):
+    for _ in range(50):
+        try:
+            assert request("/stock")[0] == 200
+            break
+        except URLError:
+            time.sleep(0.1)
+    else:
+        raise AssertionError("Reservation service did not start")
+
+    counts = {"stock": 0, "idempotency": 4, "journey": 0}
+    saved = Path("/observations/reservation.json")
+    if phase == "before":
+        assert request("/stock") == (200, {"remaining": 5})
+        if case in ("idempotency", "journey"):
+            duplicates = race(["same"] * 8)
+            assert [status for status, _ in duplicates].count(201) == 1
+            assert all(status in (200, 201) for status, _ in duplicates)
+            identifier = duplicates[0][1]["id"]
+            assert all(body["id"] == identifier for _, body in duplicates)
+            assert request("/stock") == (200, {"remaining": 4})
+            assert reserve("same", 2)[0] == 409
+            saved.write_text(json.dumps(identifier))
+        if case in ("stock", "journey"):
+            attempts = race([f"distinct-{index}" for index in range(10)])
+            assert [status for status, _ in attempts].count(201) == (5 if case == "stock" else 4)
+            assert all(status in (201, 409) for status, _ in attempts)
+    elif case in ("idempotency", "journey"):
+        assert reserve("same") == (200, {"id": json.loads(saved.read_text())})
+        assert reserve("same", 2)[0] == 409
+    assert request("/stock") == (200, {"remaining": counts[case]})
+
+
+check(*sys.argv[1:])

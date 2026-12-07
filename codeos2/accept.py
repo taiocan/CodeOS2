@@ -1,0 +1,163 @@
+"""Admission, independent verification, and promotion from a protected checkout."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import uuid
+
+
+def call(*args, **kwargs):
+    return subprocess.check_output(args, text=True, timeout=120, **kwargs).strip()
+
+
+def git(*args):
+    return call("git", *args)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sha(value):
+    require(re.fullmatch(r"[a-f0-9]{40}", value), "Expected a full commit SHA")
+    return value
+
+
+def inspect(project, base, candidate, mode):
+    sha(base)
+    sha(candidate)
+    require(git("rev-parse", "HEAD") == base, "Checkout is not the approved baseline")
+    require(git("rev-list", "--parents", "-n1", candidate) == f"{candidate} {base}",
+            "Candidate must have the approved baseline as its sole parent")
+    path = Path(project).resolve()
+    root = Path.cwd()
+    require(path.is_relative_to(root / "projects"), "Project must be under projects/")
+    prefix = path.relative_to(root).as_posix()
+    contract = json.loads((path / "contract.json").read_text())
+    raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, candidate])
+    changed = [os.fsdecode(name) for name in raw.split(b"\0") if name]
+    scopes = (f"{prefix}/acceptance/", f"{prefix}/contract.json") if mode == "maintenance" else (f"{prefix}/product/",)
+    require(changed and all(any(name.startswith(scope) if scope.endswith("/") else name == scope for scope in scopes) for name in changed), "Candidate modifies paths outside authorized scope")
+    if mode == "maintenance":
+        with tempfile.TemporaryDirectory() as directory:
+            keys = Path(directory) / "allowed_signers"
+            keys.write_text(contract["maintainer_signers"] + "\n")
+            git("-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={keys}", "verify-commit", candidate)
+    require(contract["checks"], "At least one mandatory check is required")
+    product = f"{prefix}/product"
+    authority = f"{prefix}/acceptance"
+    receipt = {"candidate": candidate, "baseline": base, "project": prefix, "mode": mode,
+               "authority": git("rev-parse", f"{base}:{authority}"),
+               "contract": git("rev-parse", f"{base}:{prefix}/contract.json"),
+               "runtime": contract["runtime"], "results": {}}
+    return contract, product, authority, receipt
+
+
+def export_tree(commit, tree, destination):
+    destination.mkdir()
+    raw = subprocess.check_output(["git", "ls-tree", "-r", "-z", f"{commit}:{tree}"])
+    total = 0
+    for entry in raw.split(b"\0"):
+        if not entry:
+            continue
+        header, name = entry.split(b"\t", 1)
+        mode, _, oid = header.split()
+        require(mode in (b"100644", b"100755"), "Only ordinary files are accepted")
+        target = destination / os.fsdecode(name)
+        require(target.resolve().is_relative_to(destination), "Invalid tree path")
+        size = int(git("cat-file", "-s", oid.decode()))
+        total += size
+        require(total <= 2_000_000, "Tree exceeds verification size limit")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(subprocess.check_output(["git", "cat-file", "blob", oid]))
+
+
+def verify(contract, product, authority, receipt):
+    runtime = contract["runtime"]
+    require("@sha256:" in runtime, "Pin the verification image by digest")
+    call("docker", "pull", runtime)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        root.chmod(0o755)
+        export_tree(receipt["candidate"], product, root / "product")
+        suites = [root / "approved"]
+        export_tree(receipt["baseline"], authority, suites[0])
+        if receipt["mode"] == "maintenance":
+            suites.append(root / "proposed")
+            export_tree(receipt["candidate"], authority, suites[-1])
+        for suite in suites:
+            for case in contract["checks"]:
+                key = f"{suite.name}/{case}"
+                try:
+                    exercise(runtime, root / "product", suite, case, contract["entry"])
+                    receipt["results"][key] = "pass"
+                except subprocess.CalledProcessError:
+                    receipt["results"][key] = "fail"
+    return receipt
+
+
+def exercise(runtime, product, suite, case, entry):
+    name = "codeos2-" + uuid.uuid4().hex
+    common = ("--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
+              "--memory=128m", "--pids-limit=64", "--cpus=1", "--user=65534:65534")
+    call("docker", "volume", "create", name)
+    with tempfile.TemporaryDirectory() as observations:
+        Path(observations).chmod(0o777)
+        run_case(runtime, product, suite, case, entry, name, common, observations)
+
+
+def run_case(runtime, product, suite, case, entry, name, common, observations):
+    try:
+        # Docker initializes a fresh named volume from this writable image directory separately.
+        call("docker", "run", "--rm", "--network=none", "--cap-drop=ALL", "--cap-add=CHOWN",
+             "-v", f"{name}:/data", runtime, "chown", "65534:65534", "/data")
+        for phase in ("before", "after"):
+            call("docker", "run", "-d", "--name", name, "--network=none", "--log-driver=none", *common,
+                 "-v", f"{product}:/product:ro", "-v", f"{name}:/data",
+                 runtime, "python", "-B", f"/product/{entry}")
+            try:
+                subprocess.run(("docker", "run", "--rm", f"--network=container:{name}", *common,
+                                "-v", f"{suite}:/suite:ro", "-v", f"{observations}:/observations", runtime, "python", "-B",
+                                "/suite/check.py", case, phase), check=True, timeout=40)
+            finally:
+                call("docker", "rm", "-f", name)
+    finally:
+        call("docker", "volume", "rm", name)
+
+
+def promote(contract, expected, receipt_path):
+    actual = json.loads(receipt_path.read_text())
+    suites = ["approved", "proposed"] if expected["mode"] == "maintenance" else ["approved"]
+    expected["results"] = {f"{suite}/{case}": "pass" for suite in suites for case in contract["checks"]}
+    require(actual == expected, "Receipt does not establish all mandatory results for this candidate")
+    remote = git("ls-remote", "origin", "refs/heads/main").split()[0]
+    if remote == expected["candidate"]:
+        return
+    require(remote == expected["baseline"], "The baseline advanced. Verify again against the new baseline")
+    git("push", "origin", f'{expected["candidate"]}:refs/heads/main')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("verify", "promote"))
+    parser.add_argument("project")
+    parser.add_argument("baseline")
+    parser.add_argument("candidate")
+    parser.add_argument("receipt", type=Path)
+    parser.add_argument("--mode", choices=("product", "maintenance"), default="product")
+    args = parser.parse_args()
+    contract, product, authority, receipt = inspect(args.project, args.baseline, args.candidate, args.mode)
+    if args.action == "promote":
+        promote(contract, receipt, args.receipt)
+    else:
+        verify(contract, product, authority, receipt)
+        args.receipt.write_text(json.dumps(receipt, indent=2))
+        require(all(result == "pass" for result in receipt["results"].values()), "Mandatory verification failed")
+
+
+if __name__ == "__main__":
+    main()
