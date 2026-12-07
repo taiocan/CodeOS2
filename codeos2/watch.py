@@ -7,9 +7,11 @@ import time
 from .dashboard import record
 
 
-def watch(run):
+def watch(run, deadline=None):
     previous = None
     while True:
+        if deadline is not None and time.time() >= deadline:
+            raise TimeoutError('Pilot execution budget exhausted while observing GitHub')
         reply = subprocess.run(
             ["gh", "run", "view", run, "--json", "status,conclusion,jobs,headSha,url"],
             capture_output=True, timeout=15, check=True, text=True,

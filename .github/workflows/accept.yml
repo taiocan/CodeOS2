@@ -1,4 +1,5 @@
 name: Independent acceptance
+run-name: Verify ${{ inputs.candidate }}
 on:
   workflow_dispatch:
     inputs:
@@ -6,6 +7,9 @@ on:
         required: true
       candidate:
         required: true
+      deadline:
+        description: Optional Unix cutoff for a budgeted pilot
+        required: false
       mode:
         type: choice
         options: [product, maintenance]
@@ -21,6 +25,7 @@ concurrency:
 env:
   PROJECT: ${{ inputs.project }}
   CANDIDATE: ${{ inputs.candidate }}
+  DEADLINE: ${{ inputs.deadline }}
   MODE: ${{ inputs.mode }}
 
 jobs:
@@ -34,6 +39,10 @@ jobs:
           persist-credentials: false
       - run: |
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n "$DEADLINE" ]]; then
+            [[ "$DEADLINE" =~ ^[0-9]{10}$ ]]
+            test "$(date +%s)" -lt "$DEADLINE"
+          fi
           git fetch --no-tags origin "$CANDIDATE"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           python3 -m codeos2.accept verify "$PROJECT" "$GITHUB_SHA" "$CANDIDATE" receipt.json --mode "$MODE"
@@ -66,6 +75,10 @@ jobs:
           APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n "$DEADLINE" ]]; then
+            [[ "$DEADLINE" =~ ^[0-9]{10}$ ]]
+            test "$(date +%s)" -lt "$DEADLINE"
+          fi
           git fetch --no-tags origin "$CANDIDATE"
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader

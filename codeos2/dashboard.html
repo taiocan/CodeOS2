@@ -11,6 +11,7 @@ li{margin-block:8px} #connection{color:#92cfd2}
 </style>
 <h1>CodeOS2</h1>
 <p id="connection" role="status">Connecting to local evidence</p>
+<p id="budget">Budget telemetry unavailable</p>
 <main>
 <section><h2>Direction</h2><ul id="direction"></ul></section>
 <section><h2>Intelligence</h2><ul id="intelligence"></ul></section>
@@ -19,10 +20,28 @@ li{margin-block:8px} #connection{color:#92cfd2}
 <script>
 const connection = document.querySelector('#connection');
 const events = new EventSource('/events');
+const metrics = {};
+const budget = document.querySelector('#budget');
+setInterval(() => {
+  if (!metrics.deadline) return;
+  const remaining = Math.max(0, Math.ceil(metrics.deadline - Date.now() / 1000));
+  const elapsed = Math.max(0, 7200 - remaining);
+  const spend = metrics.charged_usd === undefined ? 'spend unavailable' :
+    '$' + metrics.charged_usd.toFixed(2) + ' charged · $' + metrics.remaining_usd.toFixed(2) + ' remaining';
+  budget.textContent = elapsed + 's elapsed · ' + remaining + 's remaining · ' + spend +
+    ' · repair attempts ' + (metrics.repair_attempts ?? 0);
+}, 500);
 events.onopen = () => connection.textContent = 'Connected';
 events.onerror = () => connection.textContent = 'Disconnected · displayed evidence may be stale';
 events.onmessage = ({data}) => {
   const {ts, layer, ...details} = JSON.parse(data);
+  if (layer === 'intelligence') {
+    for (const key of ['deadline', 'charged_usd', 'remaining_usd', 'repair_attempts']) {
+      if (key in details && (key !== 'deadline' || !metrics.deadline || details.deadline < metrics.deadline)) {
+        metrics[key] = details[key];
+      }
+    }
+  }
   const target = document.getElementById(layer);
   if (!target) return;
   const item = document.createElement('li');
