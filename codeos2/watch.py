@@ -7,16 +7,16 @@ import time
 from .dashboard import record
 
 
-def watch(run, deadline=None):
+def watch(run, deadline=None, baseline=None):
     previous = None
     while True:
-        if deadline is not None and time.time() >= deadline:
-            raise TimeoutError('Pilot execution budget exhausted while observing GitHub')
         reply = subprocess.run(
             ["gh", "run", "view", run, "--json", "status,conclusion,jobs,headSha,url"],
             capture_output=True, timeout=15, check=True, text=True,
         )
         result = json.loads(reply.stdout)
+        if baseline is not None and result["headSha"] != baseline:
+            raise ValueError("Hosted run is for a different baseline")
         jobs = ", ".join(f'{job["name"]} {job["conclusion"] or job["status"]}' for job in result["jobs"])
         current = (result["status"], result["conclusion"], jobs)
         if current != previous:
@@ -25,6 +25,8 @@ def watch(run, deadline=None):
             previous = current
         if result["status"] == "completed":
             return result["conclusion"] == "success"
+        if deadline is not None and time.time() >= deadline:
+            raise TimeoutError("Pilot execution budget exhausted while observing GitHub")
         time.sleep(5)
 
 

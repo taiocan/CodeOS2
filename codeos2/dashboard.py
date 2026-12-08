@@ -1,12 +1,17 @@
 """A local read-only dashboard with a durable cursor."""
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import time
+from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import urlopen
 
 PORT = int(os.environ.get("CODEOS2_PORT", "8767"))
 DATABASE = Path(".codeos2/events.sqlite3")
@@ -24,12 +29,53 @@ def record(layer, **payload):
         db.execute("INSERT INTO events VALUES (NULL, ?, ?, ?)", (time.time(), layer, json.dumps(payload)))
 
 
+def identity():
+    return hashlib.sha256(os.fsencode(DATABASE.resolve())).hexdigest().encode("ascii")
+
+
+def ensure_dashboard():
+    """Start the read-only dashboard in its own session, or reuse this journal's server."""
+    url = f"http://127.0.0.1:{PORT}"
+
+    def ready():
+        try:
+            with urlopen(f"{url}/health", timeout=1) as response:
+                if response.read(65) != identity():
+                    raise ValueError(f"{url} serves a different CodeOS2 journal")
+                return True
+        except URLError as error:
+            if isinstance(error.reason, ConnectionRefusedError):
+                return False
+            raise ValueError(f"Unable to identify the dashboard on {url}") from error
+
+    if ready():
+        return url
+    with DATABASE.with_name("dashboard.log").open("a") as log:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "codeos2.dashboard"], stdin=subprocess.DEVNULL,
+            stdout=log, stderr=log, start_new_session=True, env={"CODEOS2_PORT": str(PORT)},
+        )
+    for _ in range(30):
+        if ready():
+            return url
+        if process.poll() is not None:
+            break
+        time.sleep(0.1)
+    raise ValueError(f"Dashboard could not start on {url}; see .codeos2/dashboard.log")
+
+
 class Dashboard(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Host") not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}:
             self.send_error(403)
             return
         url = urlsplit(self.path)
+        if url.path == "/health":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(identity())
+            return
         if url.path == "/":
             body = Path(__file__).with_name("dashboard.html").read_bytes()
             self.send_response(200)

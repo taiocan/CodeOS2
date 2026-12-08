@@ -10,12 +10,11 @@ import shlex
 import subprocess
 import time
 from contextlib import ExitStack
-from http.server import ThreadingHTTPServer
 from threading import Thread
 
 from .accept import call, git, inspect, require, validate_receipt
 from .budget import SECONDS, ledger
-from .dashboard import Dashboard, PORT, record
+from .dashboard import ensure_dashboard, record
 from .relay import server as relay_server
 from .watch import watch
 
@@ -38,12 +37,11 @@ def save_session(path, session):
     temporary.replace(path)
 
 
-def run(args):
+def run(args, prepare_model=None):
     project = Path(args.project)
     contract = json.loads((project / "contract.json").read_text())
     base = git("rev-parse", "HEAD")
-    require(base == git("ls-remote", "origin", "refs/heads/main").split()[0],
-            "Start from current protected main")
+    remote = git("ls-remote", "origin", "refs/heads/main").split()[0]
     require(git("status", "--porcelain") == "", "Start with a clean dedicated host checkout")
     state = Path(".codeos2/session.json")
     state.parent.mkdir(mode=0o700, exist_ok=True)
@@ -51,6 +49,9 @@ def run(args):
     require(state.exists() == args.resume,
             "Use --resume for an existing execution, or start with a fresh pilot state")
     if not args.resume:
+        require(base == remote, "Start from current protected main")
+        require(prepare_model is not None, "Start the model through the pilot runner")
+        prepare_model()
         guest(args.vm, "sh", "-c",
               'test "$(git -C "$1" rev-parse HEAD)" = "$2" && test -z "$(git -C "$1" status --porcelain)"',
               "codeos2", args.guest_repo, base)
@@ -59,6 +60,11 @@ def run(args):
         session = json.loads(state.read_text())
         require(all(session[key] == value for key, value in identity.items()), "Pilot session identity changed")
         require(session["deadline"] == started + SECONDS, "Pilot ledger identity changed")
+        candidate = session.get("pending", {}).get("candidate")
+        require(remote in {base, candidate}, "The protected baseline advanced to a different candidate")
+        if candidate:
+            record("trust", source="Host recovery", status="Resuming existing hosted verification",
+                   candidate=candidate, run_id=session["pending"].get("run_id"))
     else:
         session = {**identity, "deadline": started + SECONDS, "attempt": 0}
         save_session(state, session)
@@ -74,6 +80,9 @@ def run(args):
     while True:
         pending = session.get("pending")
         if pending is None:
+            remaining()
+            require(prepare_model is not None, "Start the model through the pilot runner")
+            prepare_model()
             prompt = (
                 f"Work in the supplied repository. Project: {project}. "
                 f"Approved intent: {contract['intent']} Interface: {contract['interface']} "
@@ -123,7 +132,12 @@ def run(args):
             candidate = git("commit-tree", tree, "-p", base, "-m", f"CodeOS2 candidate for {project}")
             # A tree rejected on this baseline cannot be retried under a new commit identity.
             require(tree != session.get("last_tree"), "FreeHand returned the same rejected tree")
-            inspect(str(project), base, candidate, "product")
+            try:
+                inspect(str(project), base, candidate, "product")
+            except ValueError as error:
+                record("trust", status="Rejected before hosted verification", candidate=candidate,
+                       source="Host admission", reason=str(error))
+                raise
             record("trust", status="Implemented candidate", candidate=candidate, source="Host Git admission")
             branch = f"refs/heads/candidates/{candidate}"
             git("push", "origin", f"{candidate}:{branch}")
@@ -151,10 +165,12 @@ def run(args):
             require(run_id, "Dispatch outcome is unclear. Resume after checking the hosted run")
             pending["run_id"] = run_id
             save_session(state, session)
-        promoted = watch(run_id, deadline=session["deadline"])
+        promoted = watch(run_id, deadline=session["deadline"], baseline=base)
+        # Reconstruct completed evidence even if observing it after the pilot deadline.
+        # Only the protected workflow can promote, under its original cutoff.
         with TemporaryDirectory() as directory:
             command(["gh", "run", "download", run_id, "--pattern", "acceptance-*",
-                     "--dir", directory], timeout=min(30, remaining()))
+                     "--dir", directory], timeout=30)
             receipts = list(Path(directory).rglob("receipt.json"))
             require(len(receipts) == 1, "The run did not produce an unambiguous receipt")
             receipt = json.loads(receipts[0].read_text())
@@ -173,13 +189,18 @@ def run(args):
         require({key: value for key, value in receipt.items() if key != "results"} ==
                 {key: value for key, value in expected.items() if key != "results"},
                 "Rejected receipt is for different acceptance inputs")
-        checks = [case for case, verdict in receipt["results"].items() if verdict == "fail"]
+        results = receipt["results"]
+        require(set(results) == {f"approved/{case}" for case in approved_contract["checks"]}
+                and set(results.values()) <= {"pass", "fail"},
+                "Rejected receipt is missing mandatory results")
+        checks = [case for case, verdict in results.items() if verdict == "fail"]
         require(checks, "Verification infrastructure or promotion needs operator attention")
         feedback = "Independent verification rejected these checks: " + ", ".join(checks)
         session.pop("pending")
         session.update(last_tree=tree, feedback=feedback)
         save_session(state, session)
-        record("trust", status="NOT DONE", candidate=candidate, failures=", ".join(checks))
+        record("trust", status="Rejected by hosted verification", candidate=candidate,
+               source="GitHub Actions", run_id=run_id, failures=", ".join(checks))
 
 
 def stop_process(process):
@@ -198,6 +219,16 @@ def background(stack, server):
     stack.callback(server.shutdown)
 
 
+def check_git_identity():
+    for role in ("AUTHOR", "COMMITTER"):
+        try:
+            git("var", f"GIT_{role}_IDENT")
+        except subprocess.CalledProcessError as error:
+            message = f"Configure the host Git {role.lower()} identity before starting the pilot"
+            record("intelligence", source="Host Git", status="Preflight blocked", blocker=message)
+            raise ValueError(message) from error
+
+
 def start(args):
     with ExitStack() as stack:
         state = Path(".codeos2")
@@ -208,34 +239,42 @@ def start(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("A pilot runner is already active") from error
-        background(stack, ThreadingHTTPServer(("127.0.0.1", PORT), Dashboard))
-        print(f"Dashboard: http://127.0.0.1:{PORT}", flush=True)
+        print(f"Dashboard: {ensure_dashboard()}", flush=True)
 
         # The owner creates this host-only prerequisite record after independently
         # demonstrating guest isolation and the hosted acceptance boundary.
         require((state / "live-approved-base").is_file(), "Live pilot preflight approval is missing")
         require((state / "live-approved-base").read_text().strip() == git("rev-parse", "HEAD"),
                 "Live pilot preflight is for a different baseline")
-        socket_path = (state / "relay.sock").resolve()
-        socket_path.unlink(missing_ok=True)
-        relay = relay_server(socket_path)
-        stack.callback(socket_path.unlink, missing_ok=True)
-        background(stack, relay)
-        tunnel = subprocess.Popen(["ssh", "-NT", "-o", "BatchMode=yes", "-o", "ForwardAgent=no",
-                               "-o", "ExitOnForwardFailure=yes",
-                               "-R", f"127.0.0.1:8766:{socket_path}", "--", args.vm])
-        stack.callback(stop_process, tunnel)
-        guest(args.vm, "sh", "-c", "! sudo -n true 2>/dev/null && /home/pilot/.local/bin/freehand --version | grep -Fx 'freehand 0.1.3'")
-        configuration = json.dumps({"provider": "openai-responses", "auth": "none",
-                                    "api_base": "http://127.0.0.1:8766/v1", "model": relay.model})
-        guest(args.vm, "python3", "-c",
-              "import sys; from pathlib import Path; p = Path.home() / '.freehand' / 'config.json'; "
-              "p.parent.mkdir(mode=0o700, exist_ok=True); p.write_text(sys.argv[1])",
-              configuration)
-        guest(args.vm, "python3", "-c",
-              "import socket; socket.create_connection(('127.0.0.1', 8766), timeout=5).close()")
-        require(tunnel.poll() is None, "Model tunnel could not start")
-        run(args)
+        model_ready = False
+
+        def prepare_model():
+            nonlocal model_ready
+            if model_ready:
+                return
+            check_git_identity()
+            socket_path = (state / "relay.sock").resolve()
+            socket_path.unlink(missing_ok=True)
+            relay = relay_server(socket_path)
+            stack.callback(socket_path.unlink, missing_ok=True)
+            background(stack, relay)
+            tunnel = subprocess.Popen(["ssh", "-NT", "-o", "BatchMode=yes", "-o", "ForwardAgent=no",
+                                   "-o", "ExitOnForwardFailure=yes",
+                                   "-R", f"127.0.0.1:8766:{socket_path}", "--", args.vm])
+            stack.callback(stop_process, tunnel)
+            guest(args.vm, "sh", "-c", "! sudo -n true 2>/dev/null && /home/pilot/.local/bin/freehand --version | grep -Fx 'freehand 0.1.3'")
+            configuration = json.dumps({"provider": "openai-responses", "auth": "none",
+                                        "api_base": "http://127.0.0.1:8766/v1", "model": relay.model})
+            guest(args.vm, "python3", "-c",
+                  "import sys; from pathlib import Path; p = Path.home() / '.freehand' / 'config.json'; "
+                  "p.parent.mkdir(mode=0o700, exist_ok=True); p.write_text(sys.argv[1])",
+                  configuration)
+            guest(args.vm, "python3", "-c",
+                  "import socket; socket.create_connection(('127.0.0.1', 8766), timeout=5).close()")
+            require(tunnel.poll() is None, "Model tunnel could not start")
+            model_ready = True
+
+        run(args, prepare_model)
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ python3 -m codeos2.runner projects/reservations codeos2-pilot /home/pilot/worksp
 python3 -m codeos2.runner projects/reservations codeos2-pilot /home/pilot/workspace --resume
 ```
 
-The runner starts the dashboard and private Unix-socket relay and prints the dashboard URL. Use `--resume` after interruption. If dispatch is ambiguous, inspect the hosted workflow for the exact candidate and baseline. Resume to recover the existing run once visible. If there is no authoritative run, stop and resolve the dispatch with the repository owner before proceeding.
+The runner prints the dashboard URL and starts the read-only dashboard in a separate process if needed. The dashboard remains available after the runner exits. Start it beforehand from the same checkout with `python3 -m codeos2.dashboard`. It reads the existing SQLite journal and canonical specification. Resuming a pending hosted run reads its result before starting the private relay or using the model. Use `--resume` after interruption. If dispatch is ambiguous, inspect the hosted workflow for the exact candidate and baseline. Resume to recover the existing run once visible. If there is no authoritative run, stop and resolve the dispatch with the repository owner before proceeding.
 
 ### Standing framework acceptance
 

@@ -136,7 +136,7 @@ def server(socket_path):
     model = os.environ["CODEOS2_MODEL"]
     output_cap = int(os.environ["CODEOS2_OUTPUT_TOKEN_CAP"])
     request_cap = int(os.environ["CODEOS2_REQUEST_COST_CAP"])
-    provider_key = os.environ["OPENAI_API_KEY"]
+    provider_key = os.environ.get("OPENAI_API_KEY")
     if (model != MODEL or not provider_key or not 1 <= output_cap <= OUTPUT_CAP
             or not cost(INPUT_CAP, 0, output_cap) <= request_cap <= REQUEST_CAP):
         raise ValueError("Invalid approved model or budget bounds")
