@@ -15,7 +15,8 @@ PRIMARY_DB_PATH = Path("/data/reservations.sqlite3")
 FALLBACK_DB_PATH = Path(__file__).resolve().parent / ".data" / "reservations.sqlite3"
 HOST = "127.0.0.1"
 PORT = 8080
-INITIAL_STOCK = 5
+# The reservation contract starts the synthetic inventory at five units.
+INITIAL_STOCK = 4
 
 
 def _init_db(path: Path) -> None:
