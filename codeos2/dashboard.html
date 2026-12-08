@@ -2,96 +2,40 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CodeOS2</title>
+<title>CodeOS2 · Engineering dashboard</title>
 <style>
-body{background:#121820;color:#e5edf5;font:16px system-ui;margin:5vw}
-main{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
-section{padding:16px;background:#1e2834;border-radius:8px;overflow-wrap:anywhere}
-li{margin-block:8px} #connection{color:#92cfd2}
+:root{color-scheme:dark;--page:#10161e;--panel:#19232e;--text:#e5edf5;--muted:#a9bacb;--accent:#92cfd2;--line:#354556}
+*{box-sizing:border-box}
+body{background:var(--page);color:var(--text);font:16px/1.5 system-ui,sans-serif;margin:0 auto;padding:clamp(1rem,4vw,3rem);max-width:76rem}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+h1,h2,h3,p{margin:0 0 .65rem}
+h1{font-size:clamp(1.75rem,4vw,2.7rem)}
+a,#connection{color:var(--accent)}
+input{padding:.5rem .75rem;margin:.5rem;border:1px solid var(--line);border-radius:.35rem;background:var(--panel);color:var(--text);max-width:75%}
+article,.layer{background:var(--panel);border:1px solid var(--line);border-radius:.65rem;padding:1rem;margin-block:.7rem;overflow-wrap:anywhere}
+article h3{margin:0}
+summary{cursor:pointer;color:var(--accent);padding-block:.35rem}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.75rem;margin-block:1rem}
+.summary div{border-top:1px solid var(--line);padding-top:.5rem}
+dt,.muted,time{color:var(--muted)}
+dd{margin:0;font-variant-numeric:tabular-nums}
+.layers{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.65rem}
+.layer{margin:0;position:relative}
+.feedback{color:var(--muted);margin:1rem 0}
+@media(min-width:55rem){
+.layers{grid-template-columns:repeat(3,minmax(0,1fr));gap:1.55rem}
+.layer:not(:last-child)::after{content:"→";color:var(--accent);position:absolute;right:-1.3rem;top:50%;transform:translateY(-50%)}
+}
+ol,ul{padding-left:1.4rem}
+.timeline li,.capabilities li{margin-block:.45rem}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
-<h1>CodeOS2</h1>
-<p id="connection" role="status">Connecting to local evidence</p>
-<p id="budget">Budget telemetry unavailable</p>
-<section>
+<header><h1>CodeOS2</h1><p id="connection" role="status">Connecting to journal</p></header>
+<main>
 <h2>Upgrades</h2>
 <label>Search upgrades <input id="upgrade-search" type="search"></label>
-<p id="upgrade-status" role="status"></p>
+<p id="upgrade-status" role="status">Loading protected specifications</p>
 <div id="upgrades"></div>
-</section>
-<main>
-<section><h2>Direction</h2><ul id="direction"></ul></section>
-<section><h2>Intelligence</h2><ul id="intelligence"></ul></section>
-<section><h2>Trust</h2><ul id="trust"></ul></section>
 </main>
-<script>
-const upgrades = document.querySelector('#upgrades');
-const search = document.querySelector('#upgrade-search');
-const upgradeStatus = document.querySelector('#upgrade-status');
-fetch('/specification').then(response => {
-  if (!response.ok) throw new Error('Specification unavailable');
-  return response.json();
-}).then(spec => {
-  function render() {
-    upgrades.replaceChildren();
-    for (const upgrade of spec.upgrades) {
-      if (!JSON.stringify(upgrade).toLowerCase().includes(search.value.toLowerCase())) continue;
-      const article = document.createElement('article');
-      const heading = document.createElement('h3');
-      heading.textContent = upgrade.id + ' · ' + upgrade.title;
-      const outcome = document.createElement('p');
-      outcome.textContent = upgrade.outcome;
-      const list = document.createElement('ul');
-      for (const capability of upgrade.capabilities) {
-        const item = document.createElement('li');
-        item.textContent = capability;
-        list.append(item);
-      }
-      article.append(heading, outcome, list);
-      upgrades.append(article);
-    }
-    upgradeStatus.textContent = upgrades.children.length ? '' : 'No matching upgrades';
-  }
-  search.addEventListener('input', render);
-  render();
-}).catch(() => upgradeStatus.textContent = 'Specification unavailable');
-
-const connection = document.querySelector('#connection');
-const events = new EventSource('/events');
-const metrics = {};
-const budget = document.querySelector('#budget');
-setInterval(() => {
-  if (!metrics.deadline) return;
-  const remaining = Math.max(0, Math.ceil(metrics.deadline - Date.now() / 1000));
-  const elapsed = Math.max(0, 7200 - remaining);
-  const spend = metrics.charged_usd === undefined ? 'spend unavailable' :
-    '$' + metrics.charged_usd.toFixed(2) + ' charged · $' + metrics.remaining_usd.toFixed(2) + ' remaining';
-  budget.textContent = elapsed + 's elapsed · ' + remaining + 's remaining · ' + spend +
-    ' · repair attempts ' + (metrics.repair_attempts ?? 0);
-}, 500);
-events.onopen = () => connection.textContent = 'Connected';
-events.onerror = () => connection.textContent = 'Disconnected · displayed evidence may be stale';
-events.onmessage = ({data}) => {
-  const {ts, layer, ...details} = JSON.parse(data);
-  if (layer === 'intelligence') {
-    for (const key of ['deadline', 'charged_usd', 'remaining_usd', 'repair_attempts']) {
-      if (key in details && (key !== 'deadline' || !metrics.deadline || details.deadline < metrics.deadline)) {
-        metrics[key] = details[key];
-      }
-    }
-  }
-  const target = document.getElementById(layer);
-  if (!target) return;
-  const item = document.createElement('li');
-  const {evidence, ...fields} = details;
-  item.textContent = new Date(ts * 1000).toLocaleTimeString() + ' · ' +
-    Object.entries(fields).map(([field, value]) => field + ' ' + value).join(' · ');
-  if (typeof evidence === 'string' && /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/actions\/runs\/\d+$/.test(evidence)) {
-    const link = document.createElement('a');
-    link.href = evidence;
-    link.textContent = ' Verification evidence';
-    item.append(link);
-  }
-  target.prepend(item);
-};
-</script>
+<script type="module" src="/dashboard.mjs"></script>
 </html>

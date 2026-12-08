@@ -94,7 +94,9 @@ def run(args, prepare_model=None):
             resume = ("--resume", session_id) if session_id else ()
             session["attempt"] += 1
             save_session(state, session)
-            record("intelligence", status="FreeHand running", repair_attempts=session["attempt"] - 1,
+            record("intelligence", source="Host runner", status="FreeHand running",
+                   model_entry=getattr(args, "entry_point", "terminal"), resume=args.resume,
+                   repair_attempts=session["attempt"] - 1,
                    deadline=session["deadline"])
             # Stream classification only. Guest-provided contents do not enter the journal.
             invocation = shlex.join(["flock", "-n", ".git/codeos2-execution.lock",
@@ -281,6 +283,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("project")
     parser.add_argument("vm", help="SSH host alias for the isolated pilot guest")
+    parser.add_argument("--entry-point", choices=("terminal", "vscode"), default="terminal")
     parser.add_argument("--resume", action="store_true", help="Resume an existing pilot execution")
     parser.add_argument("guest_repo", help="Absolute path of the prepared guest checkout")
     args = parser.parse_args()

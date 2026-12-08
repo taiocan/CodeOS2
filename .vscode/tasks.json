@@ -5,13 +5,13 @@
       "label": "CodeOS2: Start",
       "type": "process",
       "command": "python3",
-      "args": ["-m", "codeos2.runner", "${input:project}", "${input:guest}", "${input:checkout}"]
+      "args": ["-m", "codeos2.runner", "${input:project}", "${input:guest}", "${input:checkout}", "--entry-point", "vscode"]
     },
     {
       "label": "CodeOS2: Resume",
       "type": "process",
       "command": "python3",
-      "args": ["-m", "codeos2.runner", "${input:project}", "${input:guest}", "${input:checkout}", "--resume"]
+      "args": ["-m", "codeos2.runner", "${input:project}", "${input:guest}", "${input:checkout}", "--resume", "--entry-point", "vscode"]
     }
   ],
   "inputs": [

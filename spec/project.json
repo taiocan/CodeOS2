@@ -1,27 +1,52 @@
 {
   "title": "CodeOS2",
-  "direction": ["charter.md", "DONE.md"],
+  "direction": [
+    "charter.md",
+    "DONE.md"
+  ],
   "upgrades": [
     {
       "id": "CO2-001",
       "title": "Protected autonomous loop and specification dashboard",
       "outcome": "Deliver and observe a reservations increment through the independently protected autonomous loop.",
-      "capabilities": ["Shared VS Code and terminal startup and recovery", "Persistent isolated FreeHand guest with a single $25 ledger and two-hour deadline", "Actionable rejection and exact-SHA integration", "Specification dashboard available before model execution with live replay"],
+      "capabilities": [
+        "Shared VS Code and terminal startup and recovery",
+        "Persistent isolated FreeHand guest with a single $25 ledger and two-hour deadline",
+        "Actionable rejection and exact-SHA integration",
+        "Specification dashboard available before model execution with live replay"
+      ],
       "depends_on": []
     },
     {
       "id": "CO2-002",
       "title": "Atomic module boundaries and complete engineering views",
       "outcome": "Make architecture and current guarantees inspectable in CodeOS2 and a second synthetic project.",
-      "capabilities": ["Mechanically protected responsibility boundaries", "Approved, actual and proposed architecture with impact", "Baseline health and specification, implementation and evidence drilldowns", "Dashboard reconstruction without derived caches", "Second project on the shared runner and renderer"],
-      "depends_on": ["CO2-001"]
+      "capabilities": [
+        "Mechanically protected responsibility boundaries",
+        "Approved, actual and proposed architecture with impact",
+        "Baseline health and specification, implementation and evidence drilldowns",
+        "Dashboard reconstruction without derived caches",
+        "Second project on the shared runner and renderer"
+      ],
+      "depends_on": [
+        "CO2-001"
+      ]
     },
     {
       "id": "CO2-003",
       "title": "Shadow qualification of selective verification",
       "outcome": "Establish where independent evidence reuse is safe and economically beneficial.",
-      "capabilities": ["Shadow reuse compared with full mandatory results", "Mechanical isolation and input equivalence", "Invalidation and broader verification on uncertainty", "Measured time and cost savings before approved activation"],
-      "depends_on": ["CO2-002"]
+      "capabilities": [
+        "Shadow reuse compared with full mandatory results",
+        "Mechanical isolation and input equivalence",
+        "Invalidation and broader verification on uncertainty",
+        "Measured time and cost savings before approved activation"
+      ],
+      "depends_on": [
+        "CO2-002"
+      ]
     }
-  ]
+  ],
+  "repository": "https://github.com/taiocan/CodeOS2",
+  "pilot_upgrade": "CO2-001"
 }

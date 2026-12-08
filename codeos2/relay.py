@@ -5,6 +5,7 @@ import os
 import socket
 from socketserver import ThreadingMixIn
 import time
+from uuid import uuid4
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -95,7 +96,9 @@ class Relay(BaseHTTPRequestHandler):
             record("intelligence", status="NOT DONE", blocker=str(error))
             self.send_error(429, str(error))
             return
+        request_id = uuid4().hex
         record("intelligence", source="budget relay", status="active model request",
+               request_id=request_id, reservation_usd=self.server.request_cap / 1_000_000,
                elapsed_seconds=round(time.time() - started), deadline=started + SECONDS,
                charged_usd=charged / 1_000_000, remaining_usd=(CAP - charged) / 1_000_000)
         outbound = Request("https://api.openai.com/v1/responses", json.dumps(body).encode(), {
@@ -118,6 +121,7 @@ class Relay(BaseHTTPRequestHandler):
                         if completed is not None and time.time() < started + SECONDS:
                             _, spent = reconcile(self.server.request_cap, completed)
                             record("intelligence", source="budget relay", status="Model usage reconciled",
+                                   request_id=request_id, actual_usd=completed / 1_000_000,
                                    charged_usd=spent / 1_000_000, remaining_usd=(CAP - spent) / 1_000_000)
                         return
                     self.wfile.write(line)

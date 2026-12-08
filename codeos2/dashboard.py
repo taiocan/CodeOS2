@@ -83,10 +83,18 @@ class Dashboard(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if url.path == "/specification":
-            body = Path("spec/project.json").read_bytes()
+        documents = {
+            "/specification": (Path("spec/project.json"), "application/json"),
+            "/visual-specification": (Path("spec/visual.json"), "application/json"),
+            "/dashboard.mjs": (Path(__file__).with_name("dashboard.mjs"), "text/javascript"),
+            "/documents/charter.md": (Path("charter.md"), "text/plain"),
+            "/documents/DONE.md": (Path("DONE.md"), "text/plain"),
+        }
+        if url.path in documents:
+            path, media_type = documents[url.path]
+            body = path.read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", f"{media_type}; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)

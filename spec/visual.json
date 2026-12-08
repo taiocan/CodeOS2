@@ -1,0 +1,44 @@
+{
+  "layers": [
+    {
+      "id": "direction",
+      "title": "Direction",
+      "description": "Human-approved intent, constraints and acceptance conditions."
+    },
+    {
+      "id": "intelligence",
+      "title": "Intelligence",
+      "description": "FreeHand develops and repairs within the isolated environment and resource limits."
+    },
+    {
+      "id": "trust",
+      "title": "Trust",
+      "description": "Independent verification establishes acceptance. Promotion integrates the exact verified commit.",
+      "outcomes": [
+        "Accept \u2192 integrate the verified commit",
+        "Reject \u2192 repair or escalate"
+      ]
+    }
+  ],
+  "loops": [
+    {
+      "title": "Inner feedback loop",
+      "steps": [
+        "Observe",
+        "Reason",
+        "Act",
+        "Verify",
+        "Adapt"
+      ]
+    },
+    {
+      "title": "Outer feedback loop",
+      "steps": [
+        "Observed failures",
+        "Stronger verification",
+        "Better knowledge",
+        "Reduced complexity"
+      ]
+    }
+  ]
+}
