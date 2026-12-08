@@ -80,6 +80,12 @@ Observed failures → stronger verification → better knowledge → reduced com
 
 Convert escaped defects into reproducible regression protection. Retain useful engineering knowledge. Eliminate mechanisms whose costs exceed their demonstrated benefits.
 
+### Contract-defined architecture
+
+Apply atomic architecture to CodeOS2 and every downstream project. Organize modules by responsibility. Define each significant module through its intent, contract, interface, implementation and verification. Use existing artifacts wherever sufficient. Commands request actions, queries return authoritative information and events convey established facts. Producers own authoritative meaning and consumers use those interfaces and published facts directly. Prefer direct interfaces unless events provide material value.
+
+Keep canonical specifications identifiable and separate from implementation. Protect the shared visual architecture and derive dashboard views from specifications and authoritative facts. Dependency inspection discovers impact. Reusing evidence requires mechanically established isolation and unchanged relevant inputs, followed by successful shadow comparison and measured economic benefit before activation.
+
 ## 4. Universal Definition of Done
 
 The framework shall apply a universal Definition of Done to every project and every independently deliverable development element, including features, fixes, components, integrations, architectural changes and infrastructure.

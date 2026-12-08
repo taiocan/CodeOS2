@@ -20,10 +20,39 @@ The repository owner needs to establish the trusted initial main commit, install
 
 Dispatch Independent acceptance on main with the project path and full candidate commit. The verify job exports only approved trees and runs the service and oracle in separate containers. The promotion job downloads the receipt from that workflow attempt and checks the exact commit, baseline, authority and results before a non-forced push. An empty maintainer signer setting fails closed for maintenance.
 
-## FreeHand runner
+## CO2-001 guest and runner
 
-Prepare an isolated VM with FreeHand 0.1.3 and a clone of the protected baseline. Give it only the synthetic workspace and a dedicated reverse SSH tunnel to the host relay on 127.0.0.1:8766. Configure its FreeHand OpenAI Responses base URL to that tunnel's /v1 endpoint. Keep provider and GitHub credentials on the host.
+Use a dedicated clean checkout of the independently accepted baseline. Obtain the Ubuntu 24.04 amd64 cloud image and verify its checksum against Canonical's signed manifest. Generate a dedicated SSH key and run:
 
-On the host, start the dashboard, then run `python3 -m codeos2.relay MODEL OUTPUT_TOKEN_CAP REQUEST_COST_CAP` with the provider key in the environment. The request cost cap is in millionths of a dollar. Derive it conservatively from the model's full input context, configured output cap, and highest applicable pricing. The relay charges the full reservation even when the provider fails or the stream disconnects. Live access and pricing bounds must be confirmed before execution.
+```sh
+scripts/setup-guest /absolute/path/to/ubuntu.img VERIFIED_SHA256 /absolute/path/to/pilot-key
+```
 
-From a dedicated checkout of protected main, run `python3 -m codeos2.runner projects/reservations VM_ALIAS GUEST_CHECKOUT`. The host needs SSH access to the guest and GitHub branch publication and workflow dispatch access. The guest uses native FreeHand session recovery. Remove neither the session file nor the budget journal when recovering an interrupted pilot.
+Add an SSH alias with host `127.0.0.1`, port `2226`, user `pilot`, that key as `IdentityFile`, `IdentitiesOnly yes`, and the checkout's absolute `.codeos2/guest/known_hosts` as `UserKnownHostsFile`. Use strict host key checking. Check the restricted guest has no external or host-network access, no sudo and no provider or GitHub credentials. Check the pinned FreeHand version and that the workspace was seeded from current protected main. Preserve `.codeos2` and the guest disk across interruption.
+
+Set host-only `OPENAI_API_KEY`, `CODEOS2_MODEL`, `CODEOS2_OUTPUT_TOKEN_CAP` and `CODEOS2_REQUEST_COST_CAP`. The latter is a conservative bound in millionths of a dollar for a request using the model's full input context and the configured output cap at the highest applicable pricing. The owner approves these bounds and confirms the hosted and guest prerequisites before writing the exact approved baseline SHA into the host-only `.codeos2/live-approved-base` file. Do not copy the host key or approval file into the guest.
+
+```sh
+python3 -m codeos2.runner projects/reservations codeos2-pilot /home/pilot/workspace
+python3 -m codeos2.runner projects/reservations codeos2-pilot /home/pilot/workspace --resume
+```
+
+The runner starts the dashboard and private Unix-socket relay and prints the dashboard URL. Use `--resume` after interruption. If dispatch is ambiguous, inspect the hosted workflow for the exact candidate and baseline. Resume to recover the existing run once visible. If there is no authoritative run, stop and resolve the dispatch with the repository owner before proceeding.
+
+### Standing framework acceptance
+
+Dispatch the existing workflow in `framework` mode with `projects/reservations` and an exact, maintainer-signed commit whose only parent is current protected main. Review the complete diff before signing, including any changes to the specification, verifier, tests, workflow or promotion policy. Verification and promotion read the signer from the existing protected project contract. Framework mode cannot edit that contract, project products or project oracles. Product mode cannot edit framework paths. The framework receipt binds the approved verifier and framework tests as well as the existing project authority, runtime, baseline and candidate. The workflow runs approved framework tests with candidate code isolated in Docker and keeps the complete approved reservation suite. Candidate tests and proposed workflow code do not establish acceptance authority for the same change.
+
+### Acceptance conditions for the one-time bootstrap
+
+Current main cannot admit framework commits. In the owner-controlled protected GitHub Actions workflow outside this candidate's authority, pin current main, the exact reviewed bootstrap SHA and the external checks and invocation before verification. Require the candidate to be a direct child of the pinned baseline. Review the exact changes to admission, execution and credentials, including the initial public SSH allowed-signers entry. Challenge unsigned and wrong-signer changes, product attempts to alter authority, stale baselines, missing checks, changed check identities and substituted receipts. Verify the approved bootstrap checks against the candidate in a credential-free environment and retain their output from the protected workflow. Run the existing reservation oracle from the pinned baseline against the known reservations fixture `1c8d1408e94933315aaaef53994ac8f9b6a20963` to preserve product guarantees before reservations is on main. Keep that fixture separate from the bootstrap candidate. Once reservations is integrated, require the full reservation suite for standing framework changes.
+
+The external workflow must produce evidence bound to the exact candidate, baseline and approved checks. Use its protected promotion job to validate that receipt and current main before the App's non-forced push. Recheck the integrated SHA. Keep signing keys, App credentials and provider credentials outside the candidate and pilot guest. A local review or test result cannot authorize promotion.
+
+### Owner actions before bootstrap or live execution
+
+1. Create a dedicated GitHub App with repository **Contents: Read and write**. Install it on this repository only. Set the **Independent promotion only** update ruleset bypass list to that App alone, with always-allow bypass. Keep the separate force-push and deletion ruleset active with no bypass.
+2. In the repository's `promotion` environment, retain the exact `main` branch policy. Set `PROMOTION_APP_ID` as an environment variable and `PROMOTION_APP_PRIVATE_KEY` as an environment secret. Grant a separate publisher identity candidate-ref publication, Actions dispatch and artifact read access. Verify that publisher cannot advance `main` and that a non-main run cannot obtain promotion credentials.
+3. Inspect the existing run in the Actions UI as owner for an account or runner scheduling notice. Repository Actions and the workflow are enabled, and the workflow requests GitHub-hosted Ubuntu. Correct a restriction only if GitHub identifies one. If the run still shows no jobs or reason, ask GitHub Support to investigate the run ID. Require successful hosted execution and downloadable evidence before promotion.
+4. Identify the authorized maintainer SSH signer. In an owner-controlled protected GitHub Actions workflow outside candidate authority, pin the approved baseline, bootstrap checks and exact reviewed bootstrap candidate. Independently verify the candidate and required owner authorizations. Promote only that verified SHA with the dedicated App after validating its receipt and current baseline. Keep the bootstrap authorization and result linked to the hosted run.
+5. On the integrated baseline, verify the standing admission path and hosted acceptance prerequisites and approve the model and conservative pricing bound. Then authorize the isolated live pilot for that exact baseline.

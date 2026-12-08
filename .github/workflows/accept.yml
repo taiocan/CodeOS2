@@ -12,7 +12,7 @@ on:
         required: false
       mode:
         type: choice
-        options: [product, maintenance]
+        options: [product, maintenance, framework]
         default: product
 
 permissions:

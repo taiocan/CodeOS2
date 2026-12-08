@@ -1,16 +1,22 @@
 """Run a FreeHand session in a prepared VM and submit its commits for acceptance."""
 import argparse
+import fcntl
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import re
 import shlex
 import subprocess
 import time
+from contextlib import ExitStack
+from http.server import ThreadingHTTPServer
+from threading import Thread
 
-from .accept import call, git, inspect, require
-from .budget import SECONDS
-from .dashboard import record
+from .accept import call, git, inspect, require, validate_receipt
+from .budget import SECONDS, ledger
+from .dashboard import Dashboard, PORT, record
+from .relay import server as relay_server
 from .watch import watch
 
 
@@ -23,6 +29,15 @@ def guest(vm, *args, **kwargs):
                     vm, shlex.join(args)], **kwargs)
 
 
+def save_session(path, session):
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w") as stream:
+        json.dump(session, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+
+
 def run(args):
     project = Path(args.project)
     contract = json.loads((project / "contract.json").read_text())
@@ -32,13 +47,21 @@ def run(args):
     require(git("status", "--porcelain") == "", "Start with a clean dedicated host checkout")
     state = Path(".codeos2/session.json")
     state.parent.mkdir(mode=0o700, exist_ok=True)
-    identity = {"project": str(project), "base": base, "vm": args.vm}
-    if state.exists():
+    identity = {"project": str(project), "base": base, "vm": args.vm, "guest_repo": args.guest_repo}
+    require(state.exists() == args.resume,
+            "Use --resume for an existing execution, or start with a fresh pilot state")
+    if not args.resume:
+        guest(args.vm, "sh", "-c",
+              'test "$(git -C "$1" rev-parse HEAD)" = "$2" && test -z "$(git -C "$1" status --porcelain)"',
+              "codeos2", args.guest_repo, base)
+    started, _ = ledger(initialize=not args.resume)
+    if args.resume:
         session = json.loads(state.read_text())
         require(all(session[key] == value for key, value in identity.items()), "Pilot session identity changed")
+        require(session["deadline"] == started + SECONDS, "Pilot ledger identity changed")
     else:
-        session = {**identity, "deadline": time.time() + SECONDS, "attempt": 0}
-        state.write_text(json.dumps(session))
+        session = {**identity, "deadline": started + SECONDS, "attempt": 0}
+        save_session(state, session)
     record("direction", intent=contract["intent"], checks=", ".join(contract["checks"]), baseline=base)
 
     def remaining():
@@ -49,83 +72,181 @@ def run(args):
 
     feedback = session.get("feedback", "")
     while True:
-        prompt = (
-            f"Work in the supplied repository. Project: {project}. "
-            f"Approved intent: {contract['intent']} Interface: {contract['interface']} "
-            "Change only this project's product directory. Commit changes for independent verification. "
-            + feedback
-        )
-        resume = ("-c",) if session["attempt"] else ()
-        session["attempt"] += 1
-        state.write_text(json.dumps(session))
-        record("intelligence", status="FreeHand running", repair_attempts=session["attempt"] - 1,
-               deadline=session["deadline"])
-        # Stream classification only. Guest-provided contents do not enter the journal.
-        invocation = shlex.join(["freehand", *resume, "-p", prompt, "--json"])
-        with subprocess.Popen(
-            ["timeout", str(remaining()), "ssh", "-o", "BatchMode=yes", "-o", "ForwardAgent=no",
-             "--", args.vm, "cd " + shlex.quote(args.guest_repo) + " && exec " + invocation],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-        ) as process:
-            for line in process.stdout:
-                try:
-                    kind = json.loads(line).get("type")
-                except (ValueError, AttributeError):
-                    continue
-                if isinstance(kind, str) and re.fullmatch(r"[a-z_]{1,48}", kind):
-                    record("intelligence", source="FreeHand", activity=kind)
-            require(process.wait() == 0, "FreeHand exited before submitting a candidate")
-        diff = guest(args.vm, "git", "-C", args.guest_repo, "diff", "--binary", base, "HEAD",
-                     capture_output=True, timeout=min(20, remaining())).stdout
-        require(0 < len(diff) <= 2_000_000, "No usable candidate patch")
-        try:
-            command(["git", "apply", "--cached"], input=diff)
-            tree = git("write-tree")
-        finally:
-            git("reset", "--mixed", base)
-        candidate = git("commit-tree", tree, "-p", base, "-m", f"CodeOS2 candidate for {project}")
-        # A tree rejected on this baseline cannot be retried under a new commit identity.
-        require(tree != session.get("last_tree"), "FreeHand returned the same rejected tree")
-        inspect(str(project), base, candidate, "product")
-        branch = f"refs/heads/candidates/{candidate}"
-        git("push", "origin", f"{candidate}:{branch}")
-        command(["gh", "workflow", "run", "accept.yml", "--ref", "main",
-                 "-f", f"project={project}", "-f", f"candidate={candidate}",
-                 "-f", f"deadline={int(session['deadline'])}"])
-        while True:
-            runs = json.loads(call("gh", "run", "list", "--workflow", "accept.yml", "--branch", "main",
-                                   "--json", "databaseId,displayTitle", "--limit", "30"))
-            run_id = next((str(run["databaseId"]) for run in runs if run["displayTitle"] == f"Verify {candidate}"), None)
-            if run_id:
-                break
-            time.sleep(min(2, remaining()))
-        if watch(run_id, deadline=session["deadline"]):
-            require(git("ls-remote", "origin", "refs/heads/main").split()[0] == candidate,
-                    "The run completed without integrating the verified candidate")
-            record("trust", status="DONE", candidate=candidate, source="GitHub main")
-            return
+        pending = session.get("pending")
+        if pending is None:
+            prompt = (
+                f"Work in the supplied repository. Project: {project}. "
+                f"Approved intent: {contract['intent']} Interface: {contract['interface']} "
+                "Change only this project's product directory. Commit changes for independent verification. "
+                + feedback
+            )
+            session_id = session.get("freehand_session")
+            require(not session["attempt"] or session_id, "Recover the native FreeHand session identity before resuming")
+            resume = ("--resume", session_id) if session_id else ()
+            session["attempt"] += 1
+            save_session(state, session)
+            record("intelligence", status="FreeHand running", repair_attempts=session["attempt"] - 1,
+                   deadline=session["deadline"])
+            # Stream classification only. Guest-provided contents do not enter the journal.
+            invocation = shlex.join(["flock", "-n", ".git/codeos2-execution.lock",
+                                     "timeout", "--kill-after=5", str(remaining()),
+                                     "/home/pilot/.local/bin/freehand", *resume, "-p", prompt, "--json"])
+            with subprocess.Popen(
+                ["timeout", str(remaining()), "ssh", "-o", "BatchMode=yes", "-o", "ForwardAgent=no",
+                 "--", args.vm, "cd " + shlex.quote(args.guest_repo) + " && exec " + invocation],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            ) as process:
+                for line in process.stdout:
+                    try:
+                        event = json.loads(line)
+                        kind = event.get("type")
+                    except (ValueError, AttributeError):
+                        continue
+                    if kind == "session":
+                        native_id = event.get("id")
+                        require(isinstance(native_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", native_id),
+                                "FreeHand supplied an invalid session identity")
+                        require(not session_id or native_id == session_id, "FreeHand resumed a different session")
+                        session["freehand_session"] = native_id
+                        save_session(state, session)
+                    if isinstance(kind, str) and re.fullmatch(r"[a-z_]{1,48}", kind):
+                        record("intelligence", source="FreeHand", activity=kind)
+                require(process.wait() == 0, "FreeHand exited before submitting a candidate")
+            diff = guest(args.vm, "git", "-C", args.guest_repo, "diff", "--binary", base, "HEAD",
+                         capture_output=True, timeout=min(20, remaining())).stdout
+            require(0 < len(diff) <= 2_000_000, "No usable candidate patch")
+            try:
+                command(["git", "apply", "--cached"], input=diff)
+                tree = git("write-tree")
+            finally:
+                git("reset", "--mixed", base)
+            candidate = git("commit-tree", tree, "-p", base, "-m", f"CodeOS2 candidate for {project}")
+            # A tree rejected on this baseline cannot be retried under a new commit identity.
+            require(tree != session.get("last_tree"), "FreeHand returned the same rejected tree")
+            inspect(str(project), base, candidate, "product")
+            record("trust", status="Implemented candidate", candidate=candidate, source="Host Git admission")
+            branch = f"refs/heads/candidates/{candidate}"
+            git("push", "origin", f"{candidate}:{branch}")
+            pending = {"candidate": candidate, "tree": tree}
+            session["pending"] = pending
+            save_session(state, session)
+            command(["gh", "workflow", "run", "accept.yml", "--ref", "main",
+                     "-f", f"project={project}", "-f", f"candidate={candidate}",
+                     "-f", f"deadline={int(session['deadline'])}"], timeout=min(60, remaining()))
+        candidate, tree = pending["candidate"], pending["tree"]
+        run_id = pending.get("run_id")
+        if run_id is None:
+            discovery_deadline = time.monotonic() + 60
+            while time.monotonic() < discovery_deadline:
+                endpoint = ("repos/{owner}/{repo}/actions/workflows/accept.yml/runs"
+                            f"?branch=main&event=workflow_dispatch&head_sha={base}&per_page=30")
+                runs = json.loads(call("gh", "api", endpoint))["workflow_runs"]
+                matches = [str(run["id"]) for run in runs
+                           if run["head_sha"] == base and run["display_title"] == f"Verify {candidate}"]
+                require(len(matches) <= 1, "Multiple hosted runs match the candidate")
+                run_id = matches[0] if matches else None
+                if run_id:
+                    break
+                time.sleep(min(2, remaining()))
+            require(run_id, "Dispatch outcome is unclear. Resume after checking the hosted run")
+            pending["run_id"] = run_id
+            save_session(state, session)
+        promoted = watch(run_id, deadline=session["deadline"])
         with TemporaryDirectory() as directory:
             command(["gh", "run", "download", run_id, "--pattern", "acceptance-*",
                      "--dir", directory], timeout=min(30, remaining()))
             receipts = list(Path(directory).rglob("receipt.json"))
             require(len(receipts) == 1, "The run did not produce an unambiguous receipt")
             receipt = json.loads(receipts[0].read_text())
+        approved_contract, _, _, expected = inspect(str(project), base, candidate, "product")
+        if all(result == "pass" for result in receipt["results"].values()):
+            validate_receipt(approved_contract, expected, receipt)
+            evidence = call("gh", "run", "view", run_id, "--json", "url", "--jq", ".url")
+            record("trust", status="Independently verified", candidate=candidate, source="GitHub Actions",
+                   run_id=run_id, evidence=evidence)
+            require(promoted, "Verification passed. Promotion needs operator attention")
+            require(git("ls-remote", "origin", "refs/heads/main").split()[0] == candidate,
+                    "The run completed without integrating the verified candidate")
+            record("trust", status="Integrated", candidate=candidate, source="GitHub main", run_id=run_id)
+            return
+        require(not promoted, "Hosted result conflicts with the failed receipt")
+        require({key: value for key, value in receipt.items() if key != "results"} ==
+                {key: value for key, value in expected.items() if key != "results"},
+                "Rejected receipt is for different acceptance inputs")
         checks = [case for case, verdict in receipt["results"].items() if verdict == "fail"]
         require(checks, "Verification infrastructure or promotion needs operator attention")
         feedback = "Independent verification rejected these checks: " + ", ".join(checks)
+        session.pop("pending")
         session.update(last_tree=tree, feedback=feedback)
-        state.write_text(json.dumps(session))
+        save_session(state, session)
         record("trust", status="NOT DONE", candidate=candidate, failures=", ".join(checks))
+
+
+def stop_process(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def background(stack, server):
+    stack.callback(server.server_close)
+    Thread(target=server.serve_forever, daemon=True).start()
+    stack.callback(server.shutdown)
+
+
+def start(args):
+    with ExitStack() as stack:
+        state = Path(".codeos2")
+        state.mkdir(mode=0o700, exist_ok=True)
+        state.chmod(0o700)
+        lock = stack.enter_context((state / "runner.lock").open("a"))
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("A pilot runner is already active") from error
+        background(stack, ThreadingHTTPServer(("127.0.0.1", PORT), Dashboard))
+        print(f"Dashboard: http://127.0.0.1:{PORT}", flush=True)
+
+        # The owner creates this host-only prerequisite record after independently
+        # demonstrating guest isolation and the hosted acceptance boundary.
+        require((state / "live-approved-base").is_file(), "Live pilot preflight approval is missing")
+        require((state / "live-approved-base").read_text().strip() == git("rev-parse", "HEAD"),
+                "Live pilot preflight is for a different baseline")
+        socket_path = (state / "relay.sock").resolve()
+        socket_path.unlink(missing_ok=True)
+        relay = relay_server(socket_path)
+        stack.callback(socket_path.unlink, missing_ok=True)
+        background(stack, relay)
+        tunnel = subprocess.Popen(["ssh", "-NT", "-o", "BatchMode=yes", "-o", "ForwardAgent=no",
+                               "-o", "ExitOnForwardFailure=yes",
+                               "-R", f"127.0.0.1:8766:{socket_path}", "--", args.vm])
+        stack.callback(stop_process, tunnel)
+        guest(args.vm, "sh", "-c", "! sudo -n true 2>/dev/null && /home/pilot/.local/bin/freehand --version | grep -Fx 'freehand 0.1.3'")
+        configuration = json.dumps({"provider": "openai-responses", "auth": "none",
+                                    "api_base": "http://127.0.0.1:8766/v1", "model": relay.model})
+        guest(args.vm, "python3", "-c",
+              "import sys; from pathlib import Path; p = Path.home() / '.freehand' / 'config.json'; "
+              "p.parent.mkdir(mode=0o700, exist_ok=True); p.write_text(sys.argv[1])",
+              configuration)
+        guest(args.vm, "python3", "-c",
+              "import socket; socket.create_connection(('127.0.0.1', 8766), timeout=5).close()")
+        require(tunnel.poll() is None, "Model tunnel could not start")
+        run(args)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("project")
     parser.add_argument("vm", help="SSH host alias for the isolated pilot guest")
+    parser.add_argument("--resume", action="store_true", help="Resume an existing pilot execution")
     parser.add_argument("guest_repo", help="Absolute path of the prepared guest checkout")
     args = parser.parse_args()
     try:
-        run(args)
+        start(args)
     except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as error:
         record("intelligence", status="NOT DONE", blocker=type(error).__name__)
         raise SystemExit(str(error))
