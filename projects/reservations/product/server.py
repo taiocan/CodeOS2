@@ -1,193 +1,60 @@
-#!/usr/bin/env python3
-"""Reservation service for synthetic inventory."""
-from __future__ import annotations
-
+"""Synthetic inventory reservations, with one transaction per request."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import sqlite3
 import uuid
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from typing import Any
-from urllib.parse import urlparse
 
-PRIMARY_DB_PATH = Path("/data/reservations.sqlite3")
-FALLBACK_DB_PATH = Path(__file__).resolve().parent / ".data" / "reservations.sqlite3"
-HOST = "127.0.0.1"
-PORT = 8080
+DB = "/data/inventory.db"
 INITIAL_STOCK = 5
 
 
-def _init_db(path: Path) -> None:
-    with sqlite3.connect(path) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS inventory (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                remaining INTEGER NOT NULL CHECK (remaining >= 0)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS reservations (
-                reservation_key TEXT PRIMARY KEY,
-                quantity INTEGER NOT NULL CHECK (quantity > 0),
-                reservation_id TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            "INSERT OR IGNORE INTO inventory (id, remaining) VALUES (1, ?)",
-            (INITIAL_STOCK,),
-        )
-
-
-def _ensure_db() -> Path:
-    for path in (PRIMARY_DB_PATH, FALLBACK_DB_PATH):
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _init_db(path)
-            return path
-        except (OSError, sqlite3.Error):
-            continue
-    raise RuntimeError("unable to initialize reservation database")
-
-
-class ReservationStore:
-    def __init__(self, db_path: Path):
-        self.db_path = db_path
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=5.0, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA busy_timeout=5000")
-        return conn
-
-    def get_stock(self) -> int:
-        with self._connect() as conn:
-            row = conn.execute("SELECT remaining FROM inventory WHERE id = 1").fetchone()
-            return int(row["remaining"])
-
-    def reserve(self, key: str, quantity: int) -> tuple[int, str]:
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            existing = conn.execute(
-                "SELECT reservation_id, quantity FROM reservations WHERE reservation_key = ?",
-                (key,),
-            ).fetchone()
-            if existing is not None:
-                if int(existing["quantity"]) == quantity:
-                    conn.execute("COMMIT")
-                    return HTTPStatus.OK, str(existing["reservation_id"])
-                conn.execute("ROLLBACK")
-                raise ValueError("conflicting payload")
-
-            stock_row = conn.execute("SELECT remaining FROM inventory WHERE id = 1").fetchone()
-            remaining = int(stock_row["remaining"])
-            if quantity > remaining:
-                conn.execute("ROLLBACK")
-                raise ValueError("insufficient stock")
-
-            reservation_id = uuid.uuid4().hex
-            conn.execute(
-                "UPDATE inventory SET remaining = remaining - ? WHERE id = 1",
-                (quantity,),
-            )
-            conn.execute(
-                "INSERT INTO reservations (reservation_key, quantity, reservation_id) VALUES (?, ?, ?)",
-                (key, quantity, reservation_id),
-            )
-            conn.execute("COMMIT")
-            return HTTPStatus.CREATED, reservation_id
-
-
-STORE: ReservationStore | None = None
-
-
-def store() -> ReservationStore:
-    global STORE
-    if STORE is None:
-        STORE = ReservationStore(_ensure_db())
-    return STORE
-
-
 class Handler(BaseHTTPRequestHandler):
-    server_version = "reservations/1.0"
-
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A003
-        return
-
-    def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
-        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    def reply(self, status, value):
+        body = json.dumps(value).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json(self) -> dict[str, Any] | None:
+    def do_GET(self):
+        if self.path != "/stock":
+            self.reply(404, {})
+            return
+        with sqlite3.connect(DB, autocommit=False) as db:
+            remaining = db.execute("SELECT ? - COALESCE(SUM(quantity), 0) FROM reservations",
+                                   (INITIAL_STOCK,)).fetchone()[0]
+        self.reply(200, {"remaining": remaining})
+
+    def do_POST(self):
+        if self.path != "/reservations":
+            self.reply(404, {})
+            return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            return None
-        raw = self.rfile.read(length) if length > 0 else b""
-        if not raw:
-            return None
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            return None
-        return data if isinstance(data, dict) else None
-
-    def do_GET(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
-        if path == "/stock":
-            self._send_json(HTTPStatus.OK, {"remaining": store().get_stock()})
+            if not 0 < length <= 4096:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            key, quantity = body["key"], body["quantity"]
+            if not isinstance(key, str) or not 1 <= len(key) <= 128 or type(quantity) is not int or quantity < 1:
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            self.reply(400, {})
             return
-        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-
-    def do_POST(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
-        if path != "/reservations":
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
-            return
-
-        payload = self._read_json()
-        if payload is None:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid json"})
-            return
-
-        key = payload.get("key")
-        quantity = payload.get("quantity")
-        if not isinstance(key, str) or key == "":
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
-            return
-        if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid quantity"})
-            return
-
-        try:
-            status, reservation_id = store().reserve(key, quantity)
-        except ValueError as error:
-            self._send_json(HTTPStatus.CONFLICT, {"error": str(error)})
-            return
-
-        self._send_json(status, {"id": reservation_id})
-
-
-
-def main() -> None:
-    _ensure_db()
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    try:
-        server.serve_forever()
-    finally:
-        server.server_close()
+        with sqlite3.connect(DB, isolation_level="IMMEDIATE") as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT id, quantity FROM reservations WHERE key = ?", (key,)).fetchone()
+            if existing:
+                status, result = ((200, {"id": existing[0]}) if existing[1] == quantity
+                                  else (409, {"error": "different payload"}))
+            else:
+                identifier = uuid.uuid4().hex
+                db.execute("INSERT INTO reservations VALUES (?, ?, ?)", (key, identifier, quantity))
+                status, result = 201, {"id": identifier}
+        self.reply(status, result)
 
 
 if __name__ == "__main__":
-    main()
+    with sqlite3.connect(DB) as connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS reservations (key TEXT PRIMARY KEY, id TEXT, quantity INTEGER)")
+    ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
