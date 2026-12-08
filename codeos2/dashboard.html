@@ -12,12 +12,49 @@ li{margin-block:8px} #connection{color:#92cfd2}
 <h1>CodeOS2</h1>
 <p id="connection" role="status">Connecting to local evidence</p>
 <p id="budget">Budget telemetry unavailable</p>
+<section>
+<h2>Upgrades</h2>
+<label>Search upgrades <input id="upgrade-search" type="search"></label>
+<p id="upgrade-status" role="status"></p>
+<div id="upgrades"></div>
+</section>
 <main>
 <section><h2>Direction</h2><ul id="direction"></ul></section>
 <section><h2>Intelligence</h2><ul id="intelligence"></ul></section>
 <section><h2>Trust</h2><ul id="trust"></ul></section>
 </main>
 <script>
+const upgrades = document.querySelector('#upgrades');
+const search = document.querySelector('#upgrade-search');
+const upgradeStatus = document.querySelector('#upgrade-status');
+fetch('/specification').then(response => {
+  if (!response.ok) throw new Error('Specification unavailable');
+  return response.json();
+}).then(spec => {
+  function render() {
+    upgrades.replaceChildren();
+    for (const upgrade of spec.upgrades) {
+      if (!JSON.stringify(upgrade).toLowerCase().includes(search.value.toLowerCase())) continue;
+      const article = document.createElement('article');
+      const heading = document.createElement('h3');
+      heading.textContent = upgrade.id + ' · ' + upgrade.title;
+      const outcome = document.createElement('p');
+      outcome.textContent = upgrade.outcome;
+      const list = document.createElement('ul');
+      for (const capability of upgrade.capabilities) {
+        const item = document.createElement('li');
+        item.textContent = capability;
+        list.append(item);
+      }
+      article.append(heading, outcome, list);
+      upgrades.append(article);
+    }
+    upgradeStatus.textContent = upgrades.children.length ? '' : 'No matching upgrades';
+  }
+  search.addEventListener('input', render);
+  render();
+}).catch(() => upgradeStatus.textContent = 'Specification unavailable');
+
 const connection = document.querySelector('#connection');
 const events = new EventSource('/events');
 const metrics = {};
@@ -45,8 +82,15 @@ events.onmessage = ({data}) => {
   const target = document.getElementById(layer);
   if (!target) return;
   const item = document.createElement('li');
+  const {evidence, ...fields} = details;
   item.textContent = new Date(ts * 1000).toLocaleTimeString() + ' · ' +
-    Object.entries(details).map(([field, value]) => field + ' ' + value).join(' · ');
+    Object.entries(fields).map(([field, value]) => field + ' ' + value).join(' · ');
+  if (typeof evidence === 'string' && /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/actions\/runs\/\d+$/.test(evidence)) {
+    const link = document.createElement('a');
+    link.href = evidence;
+    link.textContent = ' Verification evidence';
+    item.append(link);
+  }
   target.prepend(item);
 };
 </script>

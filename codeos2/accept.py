@@ -9,6 +9,8 @@ import tempfile
 import uuid
 
 
+FRAMEWORK_RUNTIME = "python@sha256:24350ce1cdf71fde4eb3d42047cb2e822b461d9ec32308138e0fec7d450c4135"
+
 def call(*args, **kwargs):
     return subprocess.check_output(args, text=True, timeout=120, **kwargs).strip()
 
@@ -37,12 +39,21 @@ def inspect(project, base, candidate, mode):
     root = Path.cwd()
     require(path.is_relative_to(root / "projects"), "Project must be under projects/")
     prefix = path.relative_to(root).as_posix()
-    contract = json.loads((path / "contract.json").read_text())
+    contract = json.loads(git("show", f"{base}:{prefix}/contract.json"))
     raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, candidate])
     changed = [os.fsdecode(name) for name in raw.split(b"\0") if name]
-    scopes = (f"{prefix}/acceptance/", f"{prefix}/contract.json") if mode == "maintenance" else (f"{prefix}/product/",)
+    if mode == "framework":
+        require(prefix == "projects/reservations", "Framework verification requires the reservations reference oracle")
+        scopes = ("codeos2/", "tests/", "spec/", "scripts/", ".vscode/tasks.json",
+                  ".github/workflows/accept.yml", "README.md", "charter.md", "DONE.md")
+    elif mode == "maintenance":
+        scopes = (f"{prefix}/acceptance/", f"{prefix}/contract.json")
+    else:
+        require(mode == "product", "Unknown acceptance mode")
+        scopes = (f"{prefix}/product/",)
     require(changed and all(any(name.startswith(scope) if scope.endswith("/") else name == scope for scope in scopes) for name in changed), "Candidate modifies paths outside authorized scope")
-    if mode == "maintenance":
+    if mode in {"maintenance", "framework"}:
+        require(contract["maintainer_signers"].strip(), "No approved maintainer signer is configured")
         with tempfile.TemporaryDirectory() as directory:
             keys = Path(directory) / "allowed_signers"
             keys.write_text(contract["maintainer_signers"] + "\n")
@@ -54,6 +65,10 @@ def inspect(project, base, candidate, mode):
                "authority": git("rev-parse", f"{base}:{authority}"),
                "contract": git("rev-parse", f"{base}:{prefix}/contract.json"),
                "runtime": contract["runtime"], "results": {}}
+    if mode == "framework":
+        receipt["framework_runtime"] = FRAMEWORK_RUNTIME
+        receipt["framework_checks"] = git("rev-parse", f"{base}:tests")
+        receipt["verifier"] = git("rev-parse", f"{base}:codeos2/accept.py")
     if mode == "maintenance":
         proposed = json.loads(git("show", f"{candidate}:{prefix}/contract.json"))
         require(proposed["checks"], "At least one proposed check is required")
@@ -82,6 +97,27 @@ def export_tree(commit, tree, destination):
         target.write_bytes(subprocess.check_output(["git", "cat-file", "blob", oid]))
 
 
+def verify_framework(root, receipt):
+    # Candidate code runs only in the credential-free, networkless container.
+    # Tests and invocation come from the approved baseline.
+    runtime = receipt["framework_runtime"]
+    call("docker", "pull", runtime)
+    export_tree(receipt["candidate"], "codeos2", root / "framework")
+    export_tree(receipt["baseline"], "tests", root / "framework-tests")
+    result = subprocess.run(
+        ("docker", "run", "--rm", "--network=none", "--cap-drop=ALL",
+         "--security-opt=no-new-privileges", "--read-only", "--memory=128m",
+         "--pids-limit=64", "--cpus=1", "--user=65534:65534",
+         "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m",
+         "-v", f"{root / 'framework'}:/candidate/codeos2:ro",
+         "-v", f"{root / 'framework-tests'}:/checks:ro",
+         "-e", "PYTHONPATH=/candidate",
+         runtime, "python", "-B", "-m", "unittest", "discover", "-s", "/checks", "-v"),
+        timeout=90, check=False,
+    )
+    receipt["results"]["framework/baseline-tests"] = "pass" if result.returncode == 0 else "fail"
+
+
 def verify(contract, product, authority, receipt):
     runtime = contract["runtime"]
     require("@sha256:" in runtime, "Pin the verification image by digest")
@@ -89,6 +125,8 @@ def verify(contract, product, authority, receipt):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         root.chmod(0o755)
+        if receipt["mode"] == "framework":
+            verify_framework(root, receipt)
         export_tree(receipt["candidate"], product, root / "product")
         suites = [root / "approved"]
         export_tree(receipt["baseline"], authority, suites[0])
@@ -139,7 +177,10 @@ def validate_receipt(contract, expected, actual):
     suites = {"approved": contract["checks"]}
     if expected["mode"] == "maintenance":
         suites["proposed"] = expected["proposed_checks"]
-    expected = {**expected, "results": {f"{suite}/{case}": "pass" for suite, cases in suites.items() for case in cases}}
+    results = {f"{suite}/{case}": "pass" for suite, cases in suites.items() for case in cases}
+    if expected["mode"] == "framework":
+        results["framework/baseline-tests"] = "pass"
+    expected = {**expected, "results": results}
     require(actual == expected, "Receipt does not establish all mandatory results for this candidate")
     return expected
 
@@ -160,17 +201,18 @@ def main():
     parser.add_argument("baseline")
     parser.add_argument("candidate")
     parser.add_argument("receipt", type=Path)
-    parser.add_argument("--mode", choices=("product", "maintenance"), default="product")
+    parser.add_argument("--mode", choices=("product", "maintenance", "framework"), default="product")
     args = parser.parse_args()
     contract, product, authority, receipt = inspect(args.project, args.baseline, args.candidate, args.mode)
     if args.action == "promote":
         promote(contract, receipt, args.receipt)
     else:
+        expected = receipt.copy()
         try:
             verify(contract, product, authority, receipt)
         finally:
             args.receipt.write_text(json.dumps(receipt, indent=2))
-        require(all(result == "pass" for result in receipt["results"].values()), "Mandatory verification failed")
+        validate_receipt(contract, expected, receipt)
 
 
 if __name__ == "__main__":

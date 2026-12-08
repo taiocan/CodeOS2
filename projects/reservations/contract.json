@@ -4,5 +4,5 @@
   "checks": ["stock", "idempotency", "journey"],
   "runtime": "python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
   "entry": "server.py",
-  "maintainer_signers": ""
+  "maintainer_signers": "codeos2-maintainer ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdETuvtQy1ApkOkr+Md3g9EoxqsmC3BwoqvZiJVkbtd"
 }

@@ -1,0 +1,22 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "CodeOS2: Start",
+      "type": "process",
+      "command": "python3",
+      "args": ["-m", "codeos2.runner", "${input:project}", "${input:guest}", "${input:checkout}"]
+    },
+    {
+      "label": "CodeOS2: Resume",
+      "type": "process",
+      "command": "python3",
+      "args": ["-m", "codeos2.runner", "${input:project}", "${input:guest}", "${input:checkout}", "--resume"]
+    }
+  ],
+  "inputs": [
+    {"id": "project", "type": "promptString", "description": "Project path", "default": "projects/reservations"},
+    {"id": "guest", "type": "promptString", "description": "Guest SSH alias"},
+    {"id": "checkout", "type": "promptString", "description": "Absolute guest checkout path"}
+  ]
+}
