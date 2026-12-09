@@ -15,7 +15,26 @@
         "Actionable rejection and exact-SHA integration",
         "Specification dashboard available before model execution with live replay"
       ],
-      "depends_on": []
+      "depends_on": [],
+      "acceptance": {
+        "status": "accepted",
+        "verified_framework_baseline": "71f72a3d146cb08fd68b607d55b1aac022a37cc9",
+        "verified_reservations_baseline": "14ffe4abfb3074805c69f4ef04f00f24ed01b6fc",
+        "hosted_runs": {
+          "initial_bootstrap": "https://github.com/taiocan/codeos2-bootstrap/actions/runs/48134567510",
+          "autonomous_delivery": "https://github.com/taiocan/CodeOS2/actions/runs/48144212538",
+          "pending_run_recovery": "https://github.com/taiocan/CodeOS2/actions/runs/48145640917",
+          "standing_framework_acceptance": "https://github.com/taiocan/CodeOS2/actions/runs/48149391111",
+          "controlled_rejection": "https://github.com/taiocan/CodeOS2/actions/runs/48150546438",
+          "autonomous_repair": "https://github.com/taiocan/CodeOS2/actions/runs/48153280170",
+          "visual_acceptance": "https://github.com/taiocan/CodeOS2/actions/runs/48156651773"
+        },
+        "handoff_evidence": {
+          "native_session": "20261209-203515-e92096",
+          "outcome": "Live VS Code Start, deliberate interruption and terminal Resume preserved the session, baseline and cumulative ledger. The accepted product remained unchanged."
+        },
+        "residual_limitation": "An intentional empty diff produces the generic No usable candidate patch diagnostic. The checkpoint and native result establish the no-change handoff."
+      }
     },
     {
       "id": "CO2-002",
