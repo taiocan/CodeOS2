@@ -37,6 +37,67 @@
       }
     },
     {
+      "id": "CO2-001A",
+      "title": "Persistent and Interruptible Engineering",
+      "outcome": "Preserve an authorized engineering objective across interruptions and restart, then resume after reconciliation without duplicate work or reset resources.",
+      "capabilities": [
+        "Persistent objective, authorization, workspace, native session, pending verification and decisions",
+        "Separate calendar lead time, active allowance, expenditure and optional absolute expiry",
+        "Conservative accounting and safe cancellation or escalation when resources are exhausted",
+        "Recovery of existing external operations and evidence without duplicate dispatch"
+      ],
+      "acceptance_conditions": [
+        "Interrupt after external dispatch and before durable operation ID recording. Recover the uniquely established operation and stop on ambiguity without redispatch.",
+        "Prove one authoritative ledger and idempotent or atomic accounting when interrupted between ledger update and checkpoint persistence. Charge ongoing remote work and uncertain intervals conservatively.",
+        "Show verified suspension and human wait consume no active allowance, and separate active allowance and expenditure limits from optional absolute expiry.",
+        "At resource exhaustion, stop or cancel in-flight operations where possible, retain unresolved debits and operation identity, and prevent expired promotion.",
+        "Demonstrate actual host restart and recovery on the independently accepted implementation. Preserve full mandatory verification, maintainer authorization and exact-SHA promotion."
+      ],
+      "depends_on": [
+        "CO2-001"
+      ],
+      "objectives": [
+        {
+          "id": "CO2-001A-A",
+          "title": "Durable accounting authority",
+          "outcome": "One ledger separates active time, expenditure and optional expiry, and replays interrupted updates without double charging.",
+          "depends_on": []
+        },
+        {
+          "id": "CO2-001A-B1",
+          "title": "Runner and relay enforcement",
+          "outcome": "Local work and model requests stop at the authorized limits, and uncertain work stays charged until reconciled.",
+          "depends_on": [
+            "CO2-001A-A"
+          ]
+        },
+        {
+          "id": "CO2-001A-E",
+          "title": "Isolated engine restoration",
+          "outcome": "FreeHand develops in the isolated guest under host-controlled suspension, conservative model accounting and separation from protected checks, through the permanent runner.",
+          "depends_on": [
+            "CO2-001A-B1"
+          ]
+        },
+        {
+          "id": "CO2-001A-B2",
+          "title": "Hosted dispatch, cancellation and promotion",
+          "outcome": "Each candidate is dispatched at most once, hosted work is reconciled after interruption, and expired work is not promoted.",
+          "depends_on": [
+            "CO2-001A-E"
+          ]
+        },
+        {
+          "id": "CO2-001A-B3",
+          "title": "Integrated recovery",
+          "outcome": "A live run survives interruption and an actual host restart on the independently accepted implementation.",
+          "depends_on": [
+            "CO2-001A-B2"
+          ]
+        }
+      ]
+    },
+    {
       "id": "CO2-002",
       "title": "Atomic module boundaries and complete engineering views",
       "outcome": "Make architecture and current guarantees inspectable in CodeOS2 and a second synthetic project.",
@@ -48,7 +109,7 @@
         "Second project on the shared runner and renderer"
       ],
       "depends_on": [
-        "CO2-001"
+        "CO2-001A"
       ]
     },
     {
