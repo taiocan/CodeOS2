@@ -1,5 +1,5 @@
 name: Independent acceptance
-run-name: Verify ${{ inputs.candidate }}
+run-name: Verify ${{ inputs.candidate }}${{ inputs.dispatch && format(' {0}', inputs.dispatch) || '' }}
 on:
   workflow_dispatch:
     inputs:
@@ -9,6 +9,9 @@ on:
         required: true
       deadline:
         description: Optional Unix cutoff for a budgeted pilot
+        required: false
+      dispatch:
+        description: Optional hosted operation identity
         required: false
       mode:
         type: choice
@@ -83,4 +86,4 @@ jobs:
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
           export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)"
-          python3 -m codeos2.accept promote "$PROJECT" "$GITHUB_SHA" "$CANDIDATE" evidence/receipt.json --mode "$MODE"
+          python3 -m codeos2.accept promote "$PROJECT" "$GITHUB_SHA" "$CANDIDATE" evidence/receipt.json --mode "$MODE" ${DEADLINE:+--deadline "$DEADLINE"}

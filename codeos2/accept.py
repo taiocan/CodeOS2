@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import uuid
 
 
@@ -187,13 +188,16 @@ def validate_receipt(contract, expected, actual):
     return expected
 
 
-def promote(contract, expected, receipt_path):
+def promote(contract, expected, receipt_path, deadline=None):
+    require(expected["mode"] != "product" or deadline is not None, "Product promotion requires a deadline")
     validate_receipt(contract, expected, json.loads(receipt_path.read_text()))
     remote = git("ls-remote", "origin", "refs/heads/main").split()[0]
     if remote == expected["candidate"]:
         return
     require(remote == expected["baseline"], "The baseline advanced. Verify again against the new baseline")
-    git("push", "origin", f'{expected["candidate"]}:refs/heads/main')
+    if deadline is not None:
+        require(time.time() + 60 <= deadline, "Too late to promote within the authorized deadline")
+    subprocess.run(["git", "push", "origin", f'{expected["candidate"]}:refs/heads/main'], check=True, timeout=30)
 
 
 def main():
@@ -204,10 +208,11 @@ def main():
     parser.add_argument("candidate")
     parser.add_argument("receipt", type=Path)
     parser.add_argument("--mode", choices=("product", "maintenance", "framework"), default="product")
+    parser.add_argument("--deadline", type=int)
     args = parser.parse_args()
     contract, product, authority, receipt = inspect(args.project, args.baseline, args.candidate, args.mode)
     if args.action == "promote":
-        promote(contract, receipt, args.receipt)
+        promote(contract, receipt, args.receipt, args.deadline)
     else:
         expected = receipt.copy()
         try:

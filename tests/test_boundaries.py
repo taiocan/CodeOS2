@@ -42,7 +42,7 @@ def internal_imports(name):
 class Boundaries(unittest.TestCase):
     def test_modules_import_only_their_allowed_dependencies(self):
         modules = {path.stem for path in PACKAGE.glob("*.py")} - {"__init__"}
-        self.assertTrue(set(ALLOWED) - {"hosted"} <= modules, set(ALLOWED) - modules)  # hosted.py arrives with the next commit.
+        self.assertTrue(set(ALLOWED) <= modules, set(ALLOWED) - modules)
         for name in sorted(modules - {"runner"}):
             with self.subTest(module=name):
                 self.assertIn(name, ALLOWED, "A new module needs an approved boundary")

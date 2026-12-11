@@ -15,12 +15,12 @@ from contextlib import ExitStack
 from threading import Thread
 from uuid import uuid4
 
-from .accept import call, git, inspect, require, validate_receipt
+from . import hosted
+from .accept import call, git, inspect, require
 from .budget import CAP, SECONDS, ledger, snapshot
 from .dashboard import ensure_dashboard, record
 from .relay import server as relay_server, time_left
 from .vm import GuestActivity, GuestUncertain, lock_holder, proc_stat, threads_stopped
-from .watch import watch
 
 
 def command(args, timeout=60, **kwargs):
@@ -223,69 +223,21 @@ def run(args, prepare_model=None):
                        source="Host admission", reason=str(error))
                 raise
             record("trust", status="Implemented candidate", candidate=candidate, source="Host Git admission")
-            require(expiry is not None, "Hosted verification needs an authorized cutoff")
-            branch = f"refs/heads/candidates/{candidate}"
-            git("push", "origin", f"{candidate}:{branch}")
-            pending = {"candidate": candidate, "tree": tree}
-            session["pending"] = pending
+        else:
+            tree = pending["tree"]
+
+        def persist(operation):
+            session["pending"] = {**operation, "tree": tree}
             save_session(state, session)
-            command(["gh", "workflow", "run", "accept.yml", "--ref", "main",
-                     "-f", f"project={project}", "-f", f"candidate={candidate}",
-                     "-f", f"deadline={int(expiry)}"], timeout=min(60, remaining()))
-        candidate, tree = pending["candidate"], pending["tree"]
-        run_id = pending.get("run_id")
-        if run_id is None:
-            discovery_deadline = time.monotonic() + 60
-            while time.monotonic() < discovery_deadline:
-                endpoint = ("repos/{owner}/{repo}/actions/workflows/accept.yml/runs"
-                            f"?branch=main&event=workflow_dispatch&head_sha={base}&per_page=30")
-                runs = json.loads(call("gh", "api", endpoint))["workflow_runs"]
-                matches = [str(run["id"]) for run in runs
-                           if run["head_sha"] == base and run["display_title"] == f"Verify {candidate}"]
-                require(len(matches) <= 1, "Multiple hosted runs match the candidate")
-                run_id = matches[0] if matches else None
-                if run_id:
-                    break
-                time.sleep(2)
-            require(run_id, "Dispatch outcome is unclear. Resume after checking the hosted run")
-            pending["run_id"] = run_id
-            save_session(state, session)
-        promoted = watch(run_id, deadline=expiry, baseline=base)
-        # Reconstruct completed evidence even if observing it after the pilot deadline.
-        # Only the protected workflow can promote, under its original cutoff.
-        with TemporaryDirectory() as directory:
-            command(["gh", "run", "download", run_id, "--pattern", "acceptance-*",
-                     "--dir", directory], timeout=30)
-            receipts = list(Path(directory).rglob("receipt.json"))
-            require(len(receipts) == 1, "The run did not produce an unambiguous receipt")
-            receipt = json.loads(receipts[0].read_text())
-        approved_contract, _, _, expected = inspect(str(project), base, candidate, "product")
-        if all(result == "pass" for result in receipt["results"].values()):
-            validate_receipt(approved_contract, expected, receipt)
-            evidence = call("gh", "run", "view", run_id, "--json", "url", "--jq", ".url")
-            record("trust", status="Independently verified", candidate=candidate, source="GitHub Actions",
-                   run_id=run_id, evidence=evidence)
-            require(promoted, "Verification passed. Promotion needs operator attention")
-            require(git("ls-remote", "origin", "refs/heads/main").split()[0] == candidate,
-                    "The run completed without integrating the verified candidate")
-            record("trust", status="Integrated", candidate=candidate, source="GitHub main", run_id=run_id)
+
+        if pending is None:
+            hosted.dispatch(str(project), candidate, base, persist)
+        feedback = hosted.resume(session["pending"], persist)
+        if feedback is None:
             return
-        require(not promoted, "Hosted result conflicts with the failed receipt")
-        require({key: value for key, value in receipt.items() if key != "results"} ==
-                {key: value for key, value in expected.items() if key != "results"},
-                "Rejected receipt is for different acceptance inputs")
-        results = receipt["results"]
-        require(set(results) == {f"approved/{case}" for case in approved_contract["checks"]}
-                and set(results.values()) <= {"pass", "fail"},
-                "Rejected receipt is missing mandatory results")
-        checks = [case for case, verdict in results.items() if verdict == "fail"]
-        require(checks, "Verification infrastructure or promotion needs operator attention")
-        feedback = "Independent verification rejected these checks: " + ", ".join(checks)
         session.pop("pending")
         session.update(last_tree=tree, feedback=feedback)
         save_session(state, session)
-        record("trust", status="Rejected by hosted verification", candidate=candidate,
-               source="GitHub Actions", run_id=run_id, failures=", ".join(checks))
 
 
 def candidate_commit(project, base, diff):
