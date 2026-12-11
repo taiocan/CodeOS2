@@ -103,7 +103,34 @@
             "CO2-001A-B2"
           ]
         }
-      ]
+      ],
+      "acceptance": {
+        "status": "accepted",
+        "verified_framework_baseline": "e637897a62617f0b2e28b3cdc6920de6bbd12a24",
+        "verified_reservations_baseline": "7d93cb4319bc00d2555c41ed8dfe2395a230fa8a",
+        "hosted_runs": {
+          "runner_restructuring": "https://github.com/taiocan/CodeOS2/actions/runs/48814369432",
+          "hosted_operations": "https://github.com/taiocan/CodeOS2/actions/runs/48835494945",
+          "product_staged_checks": "https://github.com/taiocan/CodeOS2/actions/runs/48846097144",
+          "staged_lookup_maintenance": "https://github.com/taiocan/CodeOS2/actions/runs/48848494461",
+          "promotion_refused_at_absolute_expiry": "https://github.com/taiocan/CodeOS2/actions/runs/48851335128",
+          "recovery_after_host_restart": "https://github.com/taiocan/CodeOS2/actions/runs/48851794585"
+        },
+        "live_evidence": "S1: interruption before dispatch intent, uncharged wait, absolute expiry as the saved cutoff, protected pre-push refusal on GitHub with main unchanged. S2: interruption after dispatch without a recorded run, actual host restart, recovery of the one run by identity, hosted time charged to GitHub's recorded end, exact-SHA promotion before the cutoff.",
+        "controlled_evidence_only": [
+          "Actual GitHub cancellation of hosted work at the cutoff was not demonstrated live; it is established by protected checks.",
+          "Hosted work continuing across a host restart was not demonstrated live (the S2 run finished before the host went down); it is established by protected checks."
+        ],
+        "reconciled": "S1 candidate db08db0db3ae7eab546be7d517ed31ee81db7a5b: verified by GitHub Actions, promotion refused at the authorized cutoff; terminal and not promoted.",
+        "historical_failures": [
+          "Objective E exceeded its authorization: 25,909.7 active seconds against a raised 7,000 s limit (originally 2,700 s), from guest activity the facilitator did not charge when it occurred. Recorded as a failure, not legitimized."
+        ],
+        "residual_limitations": [
+          "The approval validation is duplicated in the runner (accepted minor debt).",
+          "Promotion-time checking depends on GitHub's repository activity record; a missing record blocks progress.",
+          "Claude Code's own model use is not metered by a CodeOS2 ledger."
+        ]
+      }
     },
     {
       "id": "CO2-002",
