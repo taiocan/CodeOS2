@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from codeos2.budget import CAP, SECONDS, ledger, reconcile, reserve
+from codeos2.budget import CAP, SECONDS, ledger, reconcile, reconcile_interval, reserve, snapshot
 
 
 class BudgetTests(unittest.TestCase):
@@ -48,3 +48,29 @@ class BudgetTests(unittest.TestCase):
         reserve(380_000)
         self.assertEqual(reconcile(380_000, 20_000)[1], 400_000)
         self.assertEqual(ledger()[1], 400_000)
+
+    def test_durable_explicit_expiry_blocks_reservation_without_debit(self):
+        with patch("codeos2.budget.time.time", return_value=100):
+            ledger(initialize=True, durable=True, expiry=120)
+        with patch("codeos2.budget.time.time", return_value=121):
+            with self.assertRaises(TimeoutError):
+                reserve(1)
+        self.assertEqual(ledger()[1], 0)
+
+    def test_reopen_keeps_durable_authorization_without_expiry(self):
+        with patch("codeos2.budget.time.time", return_value=100):
+            ledger(initialize=True, durable=True)
+        with patch("codeos2.budget.time.time", return_value=100 + SECONDS + 1):
+            ledger(initialize=True)
+            self.assertIsNone(snapshot()["expiry"])
+            reserve(1)
+
+    def test_terminal_observation_closes_open_interval(self):
+        with patch("codeos2.budget.time.time", return_value=100):
+            ledger(initialize=True, durable=True)
+        reconcile_interval("obs-open", "operation", 100, None)
+        with patch("codeos2.budget.time.time", return_value=130):
+            self.assertEqual(reconcile_interval("obs-close", "operation", 100, 130)["active"], 30)
+            self.assertEqual(reconcile_interval("obs-close", "operation", 100, 130)["active"], 30)
+            with self.assertRaises(ValueError):
+                reconcile_interval("obs-close", "operation", 100, 131)

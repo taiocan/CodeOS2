@@ -28,9 +28,16 @@ Use a dedicated clean checkout of the independently accepted baseline. Obtain th
 scripts/setup-guest /absolute/path/to/ubuntu.img VERIFIED_SHA256 /absolute/path/to/pilot-key
 ```
 
-Add an SSH alias with host `127.0.0.1`, port `2226`, user `pilot`, that key as `IdentityFile`, `IdentitiesOnly yes`, and the checkout's absolute `.codeos2/guest/known_hosts` as `UserKnownHostsFile`. Use strict host key checking. Check the restricted guest has no external or host-network access, no sudo and no provider or GitHub credentials. Check the pinned FreeHand version and that the workspace was seeded from current protected main. Preserve `.codeos2` and the guest disk across interruption.
+Add an SSH alias with host `127.0.0.1`, port `2226`, user `pilot`, that key as `IdentityFile`, `IdentitiesOnly yes`, and the checkout's absolute `.codeos2/guest/known_hosts` as `UserKnownHostsFile`. Use strict host key checking. Check the restricted guest has no external or host-network access, no sudo and no provider or GitHub credentials. Check the pinned FreeHand version. For product work, seed the workspace from current protected main. Preserve `.codeos2` and the guest disk across interruption.
 
-Set host-only `OPENAI_API_KEY`, `CODEOS2_MODEL`, `CODEOS2_OUTPUT_TOKEN_CAP` and `CODEOS2_REQUEST_COST_CAP`. The approved values are `gpt-5.4-mini-2026-03-17`, `8192`, and `380000` for the Standard tier. The provider enforces the model's 400,000-token context limit. The relay forces the Standard tier and output cap, reserves before each request and reconciles completed usage with a 10% regional pricing margin. Interrupted or unverifiable requests retain the full reservation. The owner approves these bounds and confirms the hosted and guest prerequisites before writing the exact approved baseline SHA into the host-only `.codeos2/live-approved-base` file. Do not copy the host key or approval file into the guest.
+Set host-only `OPENAI_API_KEY`, `CODEOS2_MODEL`, `CODEOS2_OUTPUT_TOKEN_CAP`, and `CODEOS2_REQUEST_COST_CAP`. The standard maximum configurations are:
+
+| Model | Output tokens | Request reservation (microdollars) | Body limit | Provider idle limit |
+| --- | ---: | ---: | ---: | ---: |
+| `gpt-5.4-mini-2026-03-17` | 8192 | 380000 | 1,000,000 bytes | 60 seconds |
+| `gpt-6.2-sol` (text only) | 32768 | 1108448 | 256,000 bytes | 180 seconds |
+
+The relay forces the Standard tier, reserves before each request, and reconciles verified final usage with a 10% regional margin, even if the guest disconnected. Unverifiable requests retain their full reservation. FreeHand uses medium effort and automatic compaction; bodies over the model limit get HTTP 413. The host can lower the defaults of 25,000,000 microdollars and 7,200 active seconds with `CODEOS2_BUDGET_CAP` and `CODEOS2_ACTIVE_SECONDS`; keep these values unchanged when resuming. The runner identifies QEMU by its pidfile lock and suspends it at the time cutoff and on exit. An unconfirmed stop remains chargeable. The owner confirms the prerequisites and writes the approved host `HEAD` to `.codeos2/live-approved-base`. Never copy the host key or approval file into the guest.
 
 ```sh
 python3 -m codeos2.runner projects/reservations codeos2-pilot /home/pilot/workspace
@@ -38,6 +45,10 @@ python3 -m codeos2.runner projects/reservations codeos2-pilot /home/pilot/worksp
 ```
 
 The runner prints the dashboard URL and starts the read-only dashboard in a separate process if needed. The dashboard remains available after the runner exits. Start it beforehand from the same checkout with `python3 -m codeos2.dashboard`. It reads the existing SQLite journal and canonical specification. Resuming a pending hosted run reads its result before starting the private relay or using the model. Use `--resume` after interruption. If dispatch is ambiguous, inspect the hosted workflow for the exact candidate and baseline. Resume to recover the existing run once visible. If there is no authoritative run, stop and resolve the dispatch with the repository owner before proceeding.
+
+### Local framework objectives
+
+Pass a host directory whose `contract.json` specifies `mode: "framework"`, `intent`, `interface`, `checks`, `scope` (repository-relative files or directory prefixes ending in `/`), `verifier` (relative Bash script), and `rounds` (maximum feedback rounds after the first attempt; zero permits one attempt). Start on the approved `HEAD`, descended from protected main, with a fresh guest home and no guest-owned temporary files. The runner seeds only baseline history and requires a ledger without a wall expiry; it refuses an existing expiring ledger without changing it. It runs the trusted verifier as `bash VERIFIER offline CANDIDATE` with the guest suspended, then as `bash VERIFIER guest CANDIDATE` with the guest active. Neither mode has model access or the provider key. A pass leaves `candidates/CANDIDATE` locally; nothing is pushed or dispatched. A maintainer reviews and signs any framework commit submitted for standing acceptance.
 
 ### Standing framework acceptance
 
