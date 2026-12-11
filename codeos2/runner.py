@@ -9,17 +9,17 @@ from tempfile import TemporaryDirectory
 import re
 import shlex
 import signal
-from select import poll
 import subprocess
 import time
-from contextlib import ExitStack, closing
-from threading import RLock, Thread, Timer
+from contextlib import ExitStack
+from threading import Thread
 from uuid import uuid4
 
 from .accept import call, git, inspect, require, validate_receipt
-from .budget import CAP, SECONDS, ledger, reconcile_interval, snapshot
-from .dashboard import connect, ensure_dashboard, record
+from .budget import CAP, SECONDS, ledger, snapshot
+from .dashboard import ensure_dashboard, record
 from .relay import server as relay_server, time_left
+from .vm import GuestActivity, GuestUncertain, lock_holder, proc_stat, threads_stopped
 from .watch import watch
 
 
@@ -59,8 +59,8 @@ exec flock -w 6 {LOCK} sh -c '
 """
 
 
-def settle(args, path, session, *, vm_accounted=False):
-    """Stop the recorded attempt in the guest, then close its interval."""
+def settle(args, path, session):
+    """Confirm that the recorded attempt stopped in the guest."""
     operation = session.get("operation")
     if operation is None:
         return
@@ -69,28 +69,22 @@ def settle(args, path, session, *, vm_accounted=False):
             guest(args.vm, "sh", "-c", TERMINATE, "sh", args.guest_repo, operation["id"], timeout=20)
         except (OSError, subprocess.SubprocessError) as error:
             raise ValueError("Guest termination is unconfirmed. Resume to reconcile it") from error
-        # Keep the observation so an interrupted update replays identically.
+        # Persist confirmation before clearing the attempt.
         ended = time.time()
         require(ended >= operation["started"], "Host clock is before attempt start. Resume after correcting it")
         operation["ended"] = ended
         save_session(path, session)
-    if not (vm_accounted or operation.get("vm_accounted")):
-        reconcile_interval(operation["id"] + ":terminal", operation["id"], operation["started"], operation["ended"])
     del session["operation"]
     save_session(path, session)
 
 
-def freehand_turn(args, state, session, prompt, remaining, expiry, *, framework=False, vm_accounted=False):
+def freehand_turn(args, state, session, prompt, remaining, expiry, *, framework=False):
     session_id = session.get("freehand_session")
     require(not session["attempt"] or session_id, "Recover the native FreeHand session identity before resuming")
     resume = ("--resume", session_id) if session_id else ()
     session["attempt"] += 1
     operation = session["operation"] = {"id": "codeos2-" + uuid4().hex, "started": time.time()}
-    if vm_accounted:
-        operation["vm_accounted"] = True
     save_session(state, session)
-    if not vm_accounted:
-        reconcile_interval(operation["id"] + ":open", operation["id"], operation["started"], None)
     record("intelligence", source="Host runner", status="FreeHand running",
            model_entry=getattr(args, "entry_point", "terminal"), resume=args.resume,
            repair_attempts=session["attempt"] - 1,
@@ -139,7 +133,7 @@ def freehand_turn(args, state, session, prompt, remaining, expiry, *, framework=
                 stop_process(process)
     finally:
         # The SSH client's exit does not establish that guest work stopped.
-        settle(args, state, session, vm_accounted=vm_accounted)
+        settle(args, state, session)
 
 
 def run(args, prepare_model=None):
@@ -199,7 +193,7 @@ def run(args, prepare_model=None):
         return seconds
 
     if not session.get("pending"):
-        settle(args, state, session, vm_accounted=managed)
+        settle(args, state, session)
     feedback = session.get("feedback", "")
     while True:
         pending = session.get("pending")
@@ -208,7 +202,7 @@ def run(args, prepare_model=None):
             require(prepare_model is not None, "Start the model through the pilot runner")
             if activity is not None:
                 activity.resume()
-            settle(args, state, session, vm_accounted=managed)
+            settle(args, state, session)
             prepare_model()
             prompt = (
                 f"Work in the supplied repository. Project: {project}. "
@@ -216,7 +210,7 @@ def run(args, prepare_model=None):
                 "Change only this project's product directory. Commit changes for independent verification. "
                 + feedback
             )
-            freehand_turn(args, state, session, prompt, remaining, expiry, vm_accounted=managed)
+            freehand_turn(args, state, session, prompt, remaining, expiry)
             diff = guest(args.vm, "git", "-C", args.guest_repo, "diff", "--binary", base, "HEAD",
                          capture_output=True, timeout=min(20, remaining())).stdout
             candidate, tree = candidate_commit(project, base, diff)
@@ -330,204 +324,6 @@ def check_git_identity():
             message = f"Configure the host Git {role.lower()} identity before starting the pilot"
             record("intelligence", source="Host Git", status="Preflight blocked", blocker=message)
             raise ValueError(message) from error
-
-
-class GuestUncertain(ValueError):
-    pass
-
-
-def proc_stat(path):
-    # The parenthesized comm field can itself contain spaces and parentheses.
-    return path.read_text().rsplit(") ", 1)[1].split()
-
-
-def lock_holder(pidfile):
-    def inode():
-        stat = pidfile.stat()
-        return os.major(stat.st_dev), os.minor(stat.st_dev), stat.st_ino
-
-    expected = inode()
-    owners = set()
-    for line in Path("/proc/locks").read_text().splitlines():
-        fields = line.split()
-        if fields[1:4] == ["POSIX", "ADVISORY", "WRITE"]:
-            major, minor, number = fields[5].split(":")
-            if (int(major, 16), int(minor, 16), int(number)) == expected:
-                owners.add(int(fields[4]))
-    if len(owners) != 1 or inode() != expected:
-        raise GuestUncertain("No unique POSIX lock holder for the QEMU pidfile")
-    return owners.pop()
-
-
-def threads_stopped(pid):
-    tasks = Path(f"/proc/{pid}/task")
-    threads = list(tasks.iterdir())
-    return bool(threads) and all(proc_stat(thread / "stat")[0] in ("T", "Z", "X") for thread in threads) and (
-        set(threads) == set(tasks.iterdir()))
-
-
-class GuestActivity:
-    """Account for QEMU activity independently of FreeHand attempt termination."""
-
-    def __init__(self, pidfile, observed):
-        self.pidfile = pidfile.resolve()
-        self.observed = observed
-        self.boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        self.guard = RLock()
-        self.timer = self.identity = self.interval = None
-
-    def identify(self):
-        try:
-            pid = lock_holder(self.pidfile)
-            proc = Path(f"/proc/{pid}")
-            argv = (proc / "cmdline").read_bytes().split(b"\0")
-            name = os.path.basename(argv[0])
-            if (not (name.startswith(b"qemu-system-") or name == b"qemu-kvm")
-                    or os.fsencode(self.pidfile) not in argv[1:]):
-                raise GuestUncertain("QEMU pidfile lock is held by another process")
-            return f"qemu:{self.boot}:{pid}:{proc_stat(proc / 'stat')[19]}"
-        except OSError as error:
-            raise GuestUncertain("Cannot identify the QEMU pidfile lock holder") from error
-
-    def gone(self):
-        _, boot, pid, ticks = self.identity.split(":")
-        if boot != self.boot:
-            return True
-        try:
-            stat = proc_stat(Path(f"/proc/{pid}/stat"))
-        except FileNotFoundError:
-            return True
-        return stat[19] != ticks or stat[0] in ("Z", "X")
-
-    def open(self, started):
-        observation = uuid4().hex
-        state = reconcile_interval(observation, self.identity, started, None)
-        self.interval = observation, self.identity, started
-        return state
-
-    def close(self):
-        if self.interval is not None:
-            observation, identity, started = self.interval
-            reconcile_interval(observation + ":stop", identity, started, time.time())
-            self.interval = None
-
-    def discover(self):
-        with self.guard, closing(connect()) as db:
-            rows = db.execute("SELECT observation_id, operation_id, started_at FROM intervals "
-                              "WHERE operation_id GLOB 'qemu:*' AND ended_at IS NULL").fetchall()
-            require(len(rows) <= 1, "Multiple unreconciled QEMU intervals")
-            if rows:
-                self.interval = rows[0]
-                self.identity = self.interval[1]
-                if self.gone():
-                    self.close()
-                    self.identity = None
-                    raise GuestUncertain("The previous QEMU process exited; retry with the prepared guest")
-            identity = self.identify()
-            if self.identity is not None and self.identity != identity:
-                raise GuestUncertain("The original QEMU process is not the pidfile lock holder")
-            self.identity = identity
-            try:
-                stopped = threads_stopped(int(identity.split(":")[2]))
-            except FileNotFoundError:
-                stopped = False  # Charge until exit or suspension is confirmed.
-            if stopped:
-                self.suspend()
-            else:
-                state = snapshot() if self.interval else self.open(self.observed)
-                seconds = time_left(state)
-                if seconds <= 0:
-                    self.suspend()
-                else:
-                    self.arm(seconds)
-
-    def arm(self, seconds):
-        if self.timer is None:
-            self.timer = Timer(max(0, seconds), self.cutoff, args=(self.interval,))
-            self.timer.daemon = True
-            self.timer.start()
-
-    def cutoff(self, interval):
-        with self.guard:
-            if self.interval == interval:
-                self.suspend()
-
-    def signal(self, signum):
-        """Return a pidfd for the signaled process, or None on confirmed exit."""
-        if self.gone():
-            return None
-        pid = int(self.identity.split(":")[2])
-        try:
-            fd = os.pidfd_open(pid)
-        except ProcessLookupError:
-            return None
-        try:
-            if self.identify() != self.identity:
-                raise GuestUncertain("QEMU pidfile identity changed")
-            signal.pidfd_send_signal(fd, signum)
-            return fd
-        except BaseException as error:
-            os.close(fd)
-            if isinstance(error, ProcessLookupError) or self.gone():
-                return None
-            raise
-
-    def resume(self):
-        with self.guard:
-            if self.identity is None:
-                raise GuestUncertain("No confirmed QEMU process to resume")
-            seconds = time_left(snapshot())
-            if seconds <= 0:
-                raise TimeoutError("Pilot execution budget exhausted")
-            if self.interval is None:
-                seconds = time_left(self.open(time.time()))
-            if seconds <= 0:
-                raise TimeoutError("Pilot execution budget exhausted")
-            self.arm(seconds)
-            fd = self.signal(signal.SIGCONT)
-            if fd is None:
-                self.close()
-                raise GuestUncertain("QEMU process exited")
-            os.close(fd)
-
-    def suspend(self):
-        with self.guard:
-            if self.timer is not None:
-                self.timer.cancel()
-                self.timer = None
-            if self.identity is None:
-                return
-            fd = self.signal(signal.SIGSTOP)
-            if fd is not None:
-                try:
-                    pid = int(self.identity.split(":")[2])
-                    exited = poll()
-                    exited.register(fd)
-                    until = time.monotonic() + 5
-                    while not exited.poll(0):
-                        try:
-                            if threads_stopped(pid):
-                                break
-                        except FileNotFoundError:
-                            pass
-                        if time.monotonic() >= until:
-                            raise GuestUncertain("QEMU suspension is unconfirmed")
-                        time.sleep(0.01)
-                finally:
-                    os.close(fd)
-            self.close()
-
-    def settle_legacy_interval(self, operation):
-        if operation and not operation.get("vm_accounted"):
-            # Termination still needs guest confirmation; only accounting moves
-            # to the VM. Never close unrelated intervals or reservations.
-            self.suspend()
-            with closing(connect()) as db:
-                opened = db.execute("SELECT 1 FROM intervals WHERE operation_id=? AND started_at=? "
-                                    "AND ended_at IS NULL", (operation["id"], operation["started"])).fetchone()
-            if opened:
-                ended = operation.get("ended", time.time())
-                reconcile_interval(operation["id"] + ":terminal", operation["id"], operation["started"], ended)
 
 
 def seed_guest(args):
@@ -647,18 +443,17 @@ def run_framework(args, path, contract, checkpoint, activity, prepare_model, clo
         session = checkpoint
         if framework_finished(session):
             return
+        session.pop("completed", None)
     else:
-        completed = {}
         if checkpoint:
             require(checkpoint.get("mode") == "framework" and checkpoint.get("outcome")
                     and not checkpoint.get("operation"), "Use --resume for the existing framework objective")
-            completed = dict(checkpoint.get("completed", {}))
-            completed[objective_id(checkpoint["project"], checkpoint["contract"])] = checkpoint["outcome"]
-        require(objective_id(str(project), contract) not in completed, "Framework objective already finished")
+            require(objective_id(str(project), contract) != objective_id(checkpoint["project"], checkpoint["contract"]),
+                    "Framework objective already finished")
         check_git_identity()
         activity.resume()
         seed_guest(args)
-        session = {**identity, "attempt": 0, "round": 0, "seen": [], "completed": completed}
+        session = {**identity, "attempt": 0, "round": 0, "seen": []}
         save_session(path, session)
     record("direction", intent=contract["intent"], checks=", ".join(contract["checks"]), baseline=base)
     prompt = (f"Work in the supplied repository. Approved intent: {contract['intent']} "
@@ -668,12 +463,12 @@ def run_framework(args, path, contract, checkpoint, activity, prepare_model, clo
         pending = session.get("verification")
         if not pending:
             activity.resume()
-            settle(args, path, session, vm_accounted=True)
+            settle(args, path, session)
             if not session.get("turn_finished"):
                 prepare_model()
                 feedback = session.get("feedback")
                 freehand_turn(args, path, session, prompt + (f"\nVerifier feedback: {feedback}" if feedback else ""),
-                              remaining_time, None, framework=True, vm_accounted=True)
+                              remaining_time, None, framework=True)
                 close_admission()
             try:
                 candidate, tree = framework_candidate(args, project, base, scopes, session["seen"])
@@ -701,6 +496,8 @@ def run_framework(args, path, contract, checkpoint, activity, prepare_model, clo
                 session.pop("verification")
                 save_session(path, session)
                 return
+            record("trust", source="Host verifier", status="Rejected by local verification",
+                   candidate=candidate, verdict="fail")
         session.pop("verification", None)
         session.pop("turn_finished", None)
         session["feedback"] = feedback or "The verifier rejected the candidate without standard output."
@@ -738,9 +535,10 @@ def start(args):
         framework = contract.get("mode") == "framework"
         pending = args.resume and checkpoint and not framework and checkpoint.get("pending")
         ledger(initialize=not args.resume, durable=framework)
+        finished = framework and args.resume and checkpoint and checkpoint.get("outcome")
         if framework:
             require(snapshot()["expiry"] is None, "Framework objectives need a ledger without expiry")
-            if args.resume and checkpoint and checkpoint.get("outcome"):
+            if finished:
                 require((state / "live-approved-base").is_file() and
                         (state / "live-approved-base").read_text().strip() == git("rev-parse", "HEAD"),
                         "Live pilot preflight approval is missing or for a different baseline")
@@ -769,8 +567,6 @@ def start(args):
         stack.callback(pause)
         try:
             activity.discover()
-            if args.resume and checkpoint:
-                activity.settle_legacy_interval(checkpoint.get("operation"))
             if pending or (framework and checkpoint and checkpoint.get("verification")):
                 activity.suspend()
         except GuestUncertain:
@@ -784,9 +580,10 @@ def start(args):
         print(f"Dashboard: {ensure_dashboard()}", flush=True)
         # The owner approves the exact host baseline after checking guest isolation
         # and, for products, the hosted acceptance boundary.
-        require((state / "live-approved-base").is_file(), "Live pilot preflight approval is missing")
-        require((state / "live-approved-base").read_text().strip() == git("rev-parse", "HEAD"),
-                "Live pilot preflight is for a different baseline")
+        if not finished:
+            require((state / "live-approved-base").is_file(), "Live pilot preflight approval is missing")
+            require((state / "live-approved-base").read_text().strip() == git("rev-parse", "HEAD"),
+                    "Live pilot preflight is for a different baseline")
         if args.resume and checkpoint:
             require(checkpoint.get("allowance", [CAP, SECONDS]) == [CAP, SECONDS], "Pilot allowance changed")
             require(framework == (checkpoint.get("mode") == "framework"), "Pilot checkpoint mode changed")
