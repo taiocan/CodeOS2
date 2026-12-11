@@ -3,9 +3,12 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
+import re
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -64,6 +67,247 @@ def ensure_dashboard():
     raise ValueError(f"Dashboard could not start on {url}; see .codeos2/dashboard.log")
 
 
+def _number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _event_float(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Non-finite event number")
+    return value
+
+
+def _name(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _ledger_rows(db, table, *fields, one=False, required=()):
+    # Older ledgers may lack a table or individual fields. Read without migrating.
+    columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+    if not columns or not columns.issuperset(required):
+        return None
+    select = ", ".join(field if field in columns else "NULL" for field in fields)
+    where = " WHERE id=1" if one and "id" in columns else ""
+    return db.execute(f"SELECT {select} FROM {table}{where}").fetchall()
+
+
+def _activity(rows, now):
+    ranges = []
+    open_interval = damaged = False
+    for start, end in rows or ():
+        if not _number(start) or (end is not None and (not _number(end) or end < start)):
+            damaged = True
+            continue
+        ranges.append((start, max(start, now) if end is None else end))
+        open_interval |= end is None
+    active = 0
+    end = -math.inf
+    for start, stop in sorted(ranges):
+        active += max(0, stop - max(start, end))
+        end = max(end, stop)
+    return (None if rows is None else active), open_interval, bool(ranges), damaged
+
+
+def _read_journal(path, relative, now, warn):
+    events = []
+    authorization = None
+    reserved = 0
+    started = spend = active = None
+    open_interval = has_intervals = bad_event = False
+    try:
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.5)) as db:
+            db.execute("BEGIN")  # One consistent snapshot for events and accounting.
+            for ts, layer, raw in db.execute("SELECT ts, layer, CAST(body AS BLOB) FROM events ORDER BY id"):
+                try:
+                    body = json.loads(raw, parse_float=_event_float, parse_constant=_event_float)
+                    if not isinstance(body, dict) or not _number(ts):
+                        raise ValueError("Invalid event")
+                except (ValueError, TypeError, RecursionError):
+                    bad_event = True
+                    continue
+                events.append((ts, layer, body))
+                if (layer == "direction" and body.get("authorization") in ("open", "closed")
+                        and _name(body.get("upgrade")) and (authorization is None or ts >= authorization[0])):
+                    authorization = ts, body
+            if authorization is not None:
+                budget = _ledger_rows(db, "budget", "started", "spend", one=True)
+                if budget:
+                    started, spend = budget[0]
+                reservations = _ledger_rows(db, "reservations", "maximum", "actual")
+                reserved = sum(maximum for maximum, actual in reservations or ()
+                               if actual is None and _number(maximum))
+                active, open_interval, has_intervals, damaged = _activity(
+                    _ledger_rows(db, "intervals", "started_at", "ended_at", required=("started_at",)), now)
+                if damaged:
+                    warn(relative)
+    except (OSError, sqlite3.Error):
+        warn(relative)
+    if authorization is None:
+        return None
+    if bad_event:
+        warn(relative)
+    ts, body = authorization
+    entry = (body["upgrade"], body.get("objective") or body["upgrade"])
+    if not _name(entry[1]):
+        entry = (entry[0], entry[0])
+    result = dict(journal=relative, state=body["authorization"], limit_usd=body.get("limit_usd"),
+                  limit_seconds=body.get("limit_seconds"), spent_usd=(spend - reserved) / 1e6 if _number(spend) else 0,
+                  reserved_usd=reserved / 1e6, active_seconds=active, history=None)
+    return dict(entry=entry, ts=ts, title=body.get("title"), previous=body.get("previous"),
+                started=started if _number(started) else None, result=result, events=events,
+                development=("Closed" if result["state"] == "closed" else
+                             "Active" if open_interval else "Paused" if has_intervals else "Authorized"))
+
+
+def _history(journal, ledgers):
+    previous = journal["previous"]
+    if previous is None:
+        return None
+    if not isinstance(previous, dict) or not _number(previous.get("started")):
+        return "missing"
+    state = "missing"
+    for old in ledgers.get(previous["started"], ()):
+        if old is journal:
+            continue
+        state = "changed"
+        if all(_number(previous.get(key)) and _number(old["result"][key])
+               and abs(previous[key] - old["result"][key]) <= 0.01 + 1e-12
+               for key in ("spent_usd", "active_seconds")):
+            return "linked"
+    return state
+
+
+def _entry_state(events):
+    verification = dict(verdict="none", candidate=None, source=None, evidence=None, ts=None)
+    acceptance = dict(state="none", candidate=None, source=None, ts=None)
+    verdicts, acceptances = {}, []
+    agent = None
+    for ts, layer, body in events:
+        source, candidate = body.get("source"), body.get("candidate")
+        if source == "FreeHand" and body.get("activity") is not None:
+            agent = dict(activity=body["activity"], ts=ts)
+        if (layer != "trust" or not _name(source) or source == "FreeHand" or not isinstance(candidate, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", candidate)):
+            continue
+        status, verdict = body.get("status"), body.get("verdict")
+        if verdict not in ("pass", "fail"):
+            verdict = None
+            if ((source == "Host verifier" and status == "Locally verified") or
+                    (source == "GitHub Actions" and status == "Independently verified")):
+                verdict = "pass"
+            elif source == "GitHub Actions" and status == "Rejected by hosted verification":
+                verdict = "fail"
+        if verdict:
+            verdicts[candidate] = verdict
+            verification = dict(verdict=verdict, candidate=candidate, source=source, evidence=body.get("evidence"), ts=ts)
+        if (source == "GitHub main" and status == "Integrated") or (
+                source == "Owner" and body.get("acceptance") == "working baseline"):
+            state = "integrated" if source == "GitHub main" else "working baseline"
+            acceptances.append(dict(state=state, candidate=candidate, source=source, ts=ts))
+    for accepted in acceptances:
+        if verdicts.get(accepted["candidate"]) == "pass" and (
+                acceptance["state"] != "integrated" or accepted["state"] == "integrated"):
+            acceptance = accepted
+    return verification, acceptance, agent
+
+
+def overview():
+    """Rebuild the register from protected specification and identified journals."""
+    specification = json.loads(Path("spec/project.json").read_text(encoding="utf-8"))
+    root = DATABASE.parent
+    warnings, journals = set(), []
+    now = time.time()
+
+    def warn(relative):
+        warnings.add(f"Unreadable journal data: {relative}")
+
+    def walk_error(error):
+        warn(Path(error.filename).relative_to(root).as_posix())
+
+    if not root.is_symlink() and root.exists():
+        for directory, _, files in os.walk(root, onerror=walk_error, followlinks=False):
+            if "events.sqlite3" not in files:
+                continue
+            path = Path(directory) / "events.sqlite3"
+            relative = path.relative_to(root).as_posix()
+            try:
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    continue
+            except OSError:
+                warn(relative)
+                continue
+            journal = _read_journal(path, relative, now, warn)
+            if journal is not None:
+                journals.append(journal)
+
+    upgrades, entries, events, authorizations, ledgers = {}, {}, {}, {}, {}
+
+    def add_upgrade(uid, title, registered):
+        upgrades[uid] = dict(id=uid, title=title, registered=registered, objectives=[])
+
+    def add_entry(uid, eid, title, registered):
+        entry = dict(id=eid, title=title, registered=registered)
+        upgrades[uid]["objectives"].append(entry)
+        entries[uid, eid] = entry
+
+    for upgrade in specification["upgrades"]:
+        uid = upgrade["id"]
+        add_upgrade(uid, upgrade.get("title"), True)
+        if upgrade.get("objectives"):
+            for objective in upgrade["objectives"]:
+                add_entry(uid, objective["id"], objective.get("title"), True)
+        else:
+            add_entry(uid, uid, upgrade.get("title"), True)
+
+    journals.sort(key=lambda j: (j["started"] if j["started"] is not None else j["ts"], j["result"]["journal"]))
+    for journal in journals:
+        uid, eid = journal["entry"]
+        title = journal["title"]
+        if uid not in upgrades:
+            add_upgrade(uid, title, False)
+        upgrade = upgrades[uid]
+        upgrade["title"] = upgrade["title"] or title
+        if (uid, eid) not in entries:
+            add_entry(uid, eid, upgrade["title"] if uid == eid else title, uid == eid and upgrade["registered"])
+        entries[uid, eid]["title"] = entries[uid, eid]["title"] or title
+        authorizations.setdefault((uid, eid), []).append(journal)
+        if journal["started"] is not None:
+            ledgers.setdefault(journal["started"], []).append(journal)
+        for event in journal["events"]:
+            body = event[2]
+            target_upgrade = body.get("upgrade") or uid
+            target_entry = body.get("objective") or (eid if target_upgrade == uid else target_upgrade)
+            if _name(target_upgrade) and _name(target_entry):
+                events.setdefault((target_upgrade, target_entry), []).append(event)
+
+    development_order = ("Active", "Paused", "Authorized", "Closed")
+    for key, entry in entries.items():
+        records = authorizations.get(key, ())
+        for journal in records:
+            journal["result"]["history"] = _history(journal, ledgers)
+        verification, acceptance, agent = _entry_state(sorted(events.get(key, ()), key=lambda e: e[0]))
+        development = min((j["development"] for j in records), key=development_order.index,
+                          default="Under another authorization" if verification["verdict"] != "none" else "Not started")
+        entry["title"] = entry["title"] or entry["id"]
+        entry.update(development=development, verification=verification, acceptance=acceptance, agent=agent,
+                     authorizations=[j["result"] for j in records])
+
+    for upgrade in upgrades.values():
+        upgrade["title"] = upgrade["title"] or upgrade["id"]
+        records = [record for entry in upgrade["objectives"] for record in entry["authorizations"]]
+        upgrade["totals"] = dict(
+            spent_usd=sum(r["spent_usd"] for r in records), reserved_usd=sum(r["reserved_usd"] for r in records),
+            active_seconds=sum(r["active_seconds"] or 0 for r in records),
+            active_complete=all(r["active_seconds"] is not None for r in records),
+            complete=not warnings and all(r["history"] not in ("missing", "changed") for r in records),
+        )
+    return dict(warnings=sorted(warnings), upgrades=list(upgrades.values()))
+
+
 class Dashboard(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Host") not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}:
@@ -95,6 +339,14 @@ class Dashboard(BaseHTTPRequestHandler):
             body = path.read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", f"{media_type}; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if url.path == "/overview":
+            body = json.dumps(overview()).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)

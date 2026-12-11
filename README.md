@@ -12,7 +12,9 @@ python3 -m unittest discover -s tests
 python3 -m codeos2.dashboard
 ```
 
-Open http://127.0.0.1:8767. From a separate terminal, `python3 -m codeos2.watch RUN_ID` records live GitHub job observations. The journal lives under `.codeos2/`.
+Open http://127.0.0.1:8767. From a separate terminal, `python3 -m codeos2.watch RUN_ID` records live GitHub job observations. Journals live under `.codeos2/`.
+
+The upgrade register refreshes every two seconds from `/overview`. It combines `spec/project.json` with read-only `events.sqlite3` journals under `.codeos2/` (including archived journals in subdirectories). The latest `direction` authorization in each journal assigns that ledger to an upgrade or objective. The register separates development, trusted verification, owner acceptance, protected integration on main, and agent-reported activity. It also separates settled spend from open reservations and flags missing or changed ledger history and unavailable active time. Older journals without an authorization remain available in the pilot journal view but do not contribute to the register.
 
 ## GitHub bootstrap
 

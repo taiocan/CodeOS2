@@ -154,137 +154,127 @@ function facts(values) {
   const list = element("dl", undefined, "summary");
   for (const [label, value] of values) {
     const item = element("div");
-    item.append(element("dt", label), element("dd", value));
+    const description = element("dd");
+    if (typeof value === "string") description.textContent = value;
+    else description.append(value);
+    item.append(element("dt", label), description);
     list.append(item);
   }
   return list;
 }
-function render(spec, visual) {
-  const register = document.querySelector("#upgrades");
-  const search = document.querySelector("#upgrade-search");
-  const status = document.querySelector("#upgrade-status");
+function renderPilot(spec, visual, panel) {
+  const upgrade = spec.upgrades.find(upgrade => upgrade.id === spec.pilot_upgrade);
+  if (!upgrade) return;
   const connection = document.querySelector("#connection");
   const events = new Map();
-  const updates = [];
-  for (const upgrade of spec.upgrades) {
-    const article = element("article");
-    const state = element("p", "Planned", "muted");
-    const capabilities = expandable("Core capabilities");
-    const list = element("ul", undefined, "capabilities");
-    const outcomes = upgrade.capabilities.map(capability => {
-      const row = element("li");
-      const result = element("span", "Planned", "muted");
-      row.append(element("span", capability + " · "), result);
-      list.append(row);
-      return result;
-    });
-    capabilities.append(list);
-    const development = expandable("Development and evidence");
-    const factsNode = element("div");
-    const layers = element("div", undefined, "layers");
-    const layerFacts = new Map();
-    for (const definition of visual.layers) {
-      const layer = element("section", undefined, "layer");
-      const current = element("p", "", "muted");
-      layer.append(element("h3", definition.title), element("p", definition.description), current);
-      layers.append(layer);
-      if (definition.outcomes) {
-        const outcomes = element("ul");
-        for (const outcome of definition.outcomes) outcomes.append(element("li", outcome));
-        layer.append(outcomes);
-      }
-      layerFacts.set(definition.id, current);
+  const state = element("p", "Planned", "muted");
+  const capabilities = expandable("Core capabilities");
+  const list = element("ul", undefined, "capabilities");
+  const outcomes = upgrade.capabilities.map(capability => {
+    const row = element("li");
+    const result = element("span", "Planned", "muted");
+    row.append(element("span", capability + " · "), result);
+    list.append(row);
+    return result;
+  });
+  capabilities.append(list);
+  const development = expandable("Development and evidence");
+  const factsNode = element("div");
+  const layers = element("div", undefined, "layers");
+  const layerFacts = new Map();
+  for (const definition of visual.layers) {
+    const layer = element("section", undefined, "layer");
+    const current = element("p", "", "muted");
+    layer.append(element("h3", definition.title), element("p", definition.description), current);
+    layers.append(layer);
+    if (definition.outcomes) {
+      const outcomes = element("ul");
+      for (const outcome of definition.outcomes) outcomes.append(element("li", outcome));
+      layer.append(outcomes);
     }
-    const feedback = element("ul", undefined, "feedback");
-    for (const loop of visual.loops) {
-      feedback.append(element("li", `${loop.title} · ${loop.steps.join(" → ")} ↺`));
-    }
-    const references = element("p");
-    references.append(link("Project specification", "/specification"), " · ",
-      link("Visual specification", "/visual-specification"));
-    for (const path of spec.direction) {
-      if (["charter.md", "DONE.md"].includes(path)) references.append(" · ", link(path, "/documents/" + path));
-    }
-    const context = element("p");
-    const timeline = element("ol", undefined, "timeline");
-    const history = expandable("Earlier timeline entries");
-    const earlier = element("ol", undefined, "timeline");
-    history.append(earlier);
-    const raw = expandable("Raw journal events");
-    const payload = element("pre");
-    raw.append(payload);
-    const pilot = upgrade.id === spec.pilot_upgrade;
-    development.open = pilot;
-    development.append(factsNode, layers, feedback, references, context, element("h3", "Execution timeline"), timeline, history, raw);
-    article.append(element("h3", `${upgrade.id} · ${upgrade.title}`), state, element("p", upgrade.outcome), capabilities, development);
-    register.append(article);
-
-    let lastCount = -1;
-    const update = () => {
-      const searchable = [upgrade.id, upgrade.title, upgrade.outcome, ...upgrade.capabilities].join(" ");
-      article.hidden = !searchable.toLowerCase().includes(search.value.trim().toLowerCase());
-      const relevant = [...events.values()].filter(event => event.upgrade ? event.upgrade === upgrade.id : pilot);
-      const view = project(relevant, upgrade.id, Date.now() / 1000);
-      state.textContent = view.status;
-      outcomes.forEach((value, index) => {
-        value.textContent = pilot ? view.capabilities[index] ?? "Evidence pending" : "Planned";
-      });
-      factsNode.replaceChildren(facts([
-        ["Execution", view.execution], ["Independent verification", view.verification], ["Upgrade acceptance", view.status],
-        ["Execution elapsed", elapsed(view.elapsed)], ["Pilot elapsed", elapsed(view.pilotElapsed)],
-        ["Execution reconciled expenditure", money(view.executionExpenditure)],
-        ["Pilot reconciled expenditure", money(view.reconciled)], ["Pilot reserved cost", money(view.reserved)],
-        ["Pilot model budget remaining", money(view.remaining)],
-        [view.executionEnded ? "Pilot time remaining at execution end" : "Pilot time remaining", elapsed(view.timeRemaining)],
-        ["Pilot model requests", String(view.requests)],
-      ]));
-      if (relevant.length === lastCount) return;
-      lastCount = relevant.length;
-      layerFacts.get("direction").textContent = view.direction
-        ? `${view.direction.intent} Mandatory checks: ${view.direction.checks}.` : "Approved direction is linked below.";
-      layerFacts.get("intelligence").textContent = [view.execution, view.blocker].filter(Boolean).join(" · ");
-      layerFacts.get("trust").textContent = view.integration === "No integrated increment"
-        ? view.integration : `Integrated increment ${view.integration.slice(0, 12)}`;
-      context.replaceChildren();
-      if (view.candidate && repoLink(spec.repository)) context.append(link("Candidate " + view.candidate.slice(0, 12), spec.repository + "/commit/" + view.candidate));
-      if (runLink(view.evidence)) context.append(context.childNodes.length ? " · " : "", link("Independent verification evidence", view.evidence));
-      const addRows = (target, entries) => {
-        target.replaceChildren();
-        for (const {label, event, feedback} of entries) {
-          const row = element("li");
-          const time = element("time", new Date(event.ts * 1000).toLocaleTimeString());
-          time.dateTime = new Date(event.ts * 1000).toISOString();
-          row.append(time, " · ", label);
-          const reason = event.reason || event.failures || event.blocker || feedback?.failures;
-          if (reason) row.append(" · ", reason);
-          if (/^[a-f0-9]{40}$/.test(event.candidate) && repoLink(spec.repository)) {
-            row.append(" · ", link(event.candidate.slice(0, 12), spec.repository + "/commit/" + event.candidate));
-          }
-          const runId = feedback?.run_id || event.run_id;
-          if (runLink(event.evidence)) row.append(" · ", link("Evidence", event.evidence));
-          else if (repoLink(spec.repository) && /^\d+$/.test(runId)) {
-            row.append(" · ", link("Evidence", spec.repository + "/actions/runs/" + runId));
-          }
-          target.append(row);
-        }
-      };
-      addRows(timeline, view.timeline);
-      addRows(earlier, view.earlier);
-      history.hidden = !view.earlier.length;
-      if (!timeline.childNodes.length) timeline.append(element("li", "No execution recorded."));
-      if (raw.open) payload.textContent = JSON.stringify(relevant, null, 2);
-    };
-    raw.addEventListener("toggle", () => {
-      if (raw.open) payload.textContent = JSON.stringify([...events.values()].filter(e => e.upgrade ? e.upgrade === upgrade.id : pilot), null, 2);
-      else payload.textContent = "";
-    });
-    updates.push(update);
+    layerFacts.set(definition.id, current);
   }
-  const refresh = () => {
-    updates.forEach(update => update());
-    status.textContent = [...register.children].every(node => node.hidden) ? "No matching upgrades." : "";
+  const feedback = element("ul", undefined, "feedback");
+  for (const loop of visual.loops) {
+    feedback.append(element("li", `${loop.title} · ${loop.steps.join(" → ")} ↺`));
+  }
+  const references = element("p");
+  references.append(link("Project specification", "/specification"), " · ",
+    link("Visual specification", "/visual-specification"));
+  for (const path of spec.direction) {
+    if (["charter.md", "DONE.md"].includes(path)) references.append(" · ", link(path, "/documents/" + path));
+  }
+  const context = element("p");
+  const timeline = element("ol", undefined, "timeline");
+  const history = expandable("Earlier timeline entries");
+  const earlier = element("ol", undefined, "timeline");
+  history.append(earlier);
+  const raw = expandable("Raw journal events");
+  const payload = element("pre");
+  raw.append(payload);
+  development.open = true;
+  development.append(factsNode, layers, feedback, references, context, element("h3", "Execution timeline"), timeline, history, raw);
+  panel.append(element("h3", `Pilot view · ${upgrade.id}`), state, element("p", upgrade.outcome), capabilities, development);
+  panel.dataset.searchable = [upgrade.id, upgrade.title, upgrade.outcome, ...upgrade.capabilities].join(" ").toLowerCase();
+  panel.hidden = false;
+
+  let lastCount = -1;
+  const update = () => {
+    const relevant = [...events.values()].filter(event => !event.upgrade || event.upgrade === upgrade.id);
+    const view = project(relevant, upgrade.id, Date.now() / 1000);
+    state.textContent = view.status;
+    outcomes.forEach((value, index) => {
+      value.textContent = view.capabilities[index] ?? "Evidence pending";
+    });
+    factsNode.replaceChildren(facts([
+      ["Execution", view.execution], ["Independent verification", view.verification], ["Upgrade acceptance", view.status],
+      ["Execution elapsed", elapsed(view.elapsed)], ["Pilot elapsed", elapsed(view.pilotElapsed)],
+      ["Execution reconciled expenditure", money(view.executionExpenditure)],
+      ["Pilot reconciled expenditure", money(view.reconciled)], ["Pilot reserved cost", money(view.reserved)],
+      ["Pilot model budget remaining", money(view.remaining)],
+      [view.executionEnded ? "Pilot time remaining at execution end" : "Pilot time remaining", elapsed(view.timeRemaining)],
+      ["Pilot model requests", String(view.requests)],
+    ]));
+    if (relevant.length === lastCount) return;
+    lastCount = relevant.length;
+    layerFacts.get("direction").textContent = view.direction
+      ? `${view.direction.intent} Mandatory checks: ${view.direction.checks}.` : "Approved direction is linked below.";
+    layerFacts.get("intelligence").textContent = [view.execution, view.blocker].filter(Boolean).join(" · ");
+    layerFacts.get("trust").textContent = view.integration === "No integrated increment"
+      ? view.integration : `Integrated increment ${view.integration.slice(0, 12)}`;
+    context.replaceChildren();
+    if (view.candidate && repoLink(spec.repository)) context.append(link("Candidate " + view.candidate.slice(0, 12), spec.repository + "/commit/" + view.candidate));
+    if (runLink(view.evidence)) context.append(context.childNodes.length ? " · " : "", link("Independent verification evidence", view.evidence));
+    const addRows = (target, entries) => {
+      target.replaceChildren();
+      for (const {label, event, feedback} of entries) {
+        const row = element("li");
+        const time = element("time", new Date(event.ts * 1000).toLocaleTimeString());
+        time.dateTime = new Date(event.ts * 1000).toISOString();
+        row.append(time, " · ", label);
+        const reason = event.reason || event.failures || event.blocker || feedback?.failures;
+        if (reason) row.append(" · ", reason);
+        if (/^[a-f0-9]{40}$/.test(event.candidate) && repoLink(spec.repository)) {
+          row.append(" · ", link(event.candidate.slice(0, 12), spec.repository + "/commit/" + event.candidate));
+        }
+        const runId = feedback?.run_id || event.run_id;
+        if (runLink(event.evidence)) row.append(" · ", link("Evidence", event.evidence));
+        else if (repoLink(spec.repository) && /^\d+$/.test(runId)) {
+          row.append(" · ", link("Evidence", spec.repository + "/actions/runs/" + runId));
+        }
+        target.append(row);
+      }
+    };
+    addRows(timeline, view.timeline);
+    addRows(earlier, view.earlier);
+    history.hidden = !view.earlier.length;
+    if (!timeline.childNodes.length) timeline.append(element("li", "No execution recorded."));
+    if (raw.open) payload.textContent = JSON.stringify(relevant, null, 2);
   };
-  search.addEventListener("input", refresh);
+  raw.addEventListener("toggle", () => {
+    if (raw.open) payload.textContent = JSON.stringify([...events.values()].filter(e => !e.upgrade || e.upgrade === upgrade.id), null, 2);
+    else payload.textContent = "";
+  });
   let frame = null;
   const stream = new EventSource("/events");
   stream.onopen = () => connection.textContent = "Journal connected";
@@ -292,19 +282,140 @@ function render(spec, visual) {
   stream.onmessage = ({lastEventId, data}) => {
     if (events.has(lastEventId)) return;
     events.set(lastEventId, JSON.parse(data));
-    if (frame === null) frame = requestAnimationFrame(() => { frame = null; refresh(); });
+    if (frame === null) frame = requestAnimationFrame(() => { frame = null; update(); });
+  };
+  update();
+  setInterval(update, 1000);
+}
+
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency", currency: "USD", minimumFractionDigits: 3, maximumFractionDigits: 6,
+});
+const cost = value => Number.isFinite(value) ? dollars.format(value) : "Unavailable";
+
+function resources({spent_usd, reserved_usd, active_seconds}, lowerBound = false) {
+  return [["Spend", cost(spent_usd)], ["Reserved cost", cost(reserved_usd)],
+    ["Active time", (lowerBound ? "at least " : "") + elapsed(active_seconds)]];
+}
+
+function evidence(label, {candidate, source}) {
+  const value = element("span", label);
+  if (candidate) value.append(element("small", ` · ${candidate.slice(0, 12)} · ${source}`));
+  return value;
+}
+
+function renderEntry(entry) {
+  const section = element("section", undefined, "objective");
+  const {verification, acceptance} = entry;
+  const acceptanceLabel = {none: "Not accepted", integrated: "Integrated", "working baseline": "Working baseline"};
+  section.append(element("h4", `${entry.id} · ${entry.title}`), facts([
+    ["Specification", entry.registered ? "Registered" : "Not registered"],
+    ["Development", entry.development],
+    ["Verification", evidence(verification.verdict === "none" ? "No trusted verdict" :
+      `Latest trusted verdict: ${verification.verdict}`, verification)],
+    ["Acceptance", evidence(acceptanceLabel[acceptance.state], acceptance)],
+  ]));
+  if (entry.agent) section.append(element("p", `Agent-reported: ${entry.agent.activity}`, "muted"));
+  for (const authorization of entry.authorizations) {
+    const ledger = element("section", undefined, "ledger");
+    ledger.append(element("h5", `Authorization · ${authorization.state} · ${authorization.journal}`), facts([
+      ...resources(authorization), ["Spend limit", cost(authorization.limit_usd)],
+      ["Active time limit", elapsed(authorization.limit_seconds)],
+    ]));
+    if (["missing", "changed"].includes(authorization.history)) {
+      ledger.append(element("p", `Warning: authorization history ${authorization.history}.`));
+    }
+    section.append(ledger);
+  }
+  return section;
+}
+
+export function startOverview(register, search, status, connection, warnings, pilot, read) {
+  const articles = new Map();
+  let polling = false;
+  const filter = () => {
+    const query = search.value.trim().toLowerCase();
+    const pilotMatches = (pilot.dataset.searchable ?? "").includes(query);
+    for (const [id, {article, searchable}] of articles) {
+      article.hidden = !searchable.includes(query) && !(id === pilot.dataset.upgrade && pilotMatches);
+    }
+    status.textContent = [...articles.values()].some(({article}) => !article.hidden) ? "" : "No matching upgrades.";
+  };
+  search.addEventListener("input", filter);
+
+  const refresh = async () => {
+    if (polling) return;
+    polling = true;
+    try {
+      const data = await read("/overview");
+      const ids = new Set(data.upgrades.map(({id}) => id));
+      for (const [id, {article}] of articles) {
+        if (!ids.has(id)) {
+          if (pilot.parentNode === article) register.before(pilot);
+          article.remove();
+          articles.delete(id);
+        }
+      }
+      let next = register.firstChild;
+      for (const upgrade of data.upgrades) {
+        const {id, title, registered, objectives, totals} = upgrade;
+        if (!articles.has(id)) {
+          const article = element("article");
+          const content = element("div");
+          article.append(content);
+          articles.set(id, {article, content});
+        }
+        const view = articles.get(id);
+        const {article, content} = view;
+        view.searchable = [id, title, ...objectives.flatMap(entry => [entry.id, entry.title])].join(" ").toLowerCase();
+        const named = objectives.filter(entry => entry.registered && entry.id !== id);
+        const integrated = named.filter(entry => entry.acceptance.state === "integrated").length;
+        const baselines = named.filter(entry => entry.acceptance.state === "working baseline").length;
+        content.replaceChildren(element("h3", `${id} · ${title}`),
+          element("p", `Specification: ${registered ? "Registered" : "Not registered"}`, "muted"));
+        if (named.length) content.append(element("p", `${integrated} of ${named.length} objectives integrated · ${baselines} with a working baseline`));
+        content.append(...objectives.map(renderEntry),
+          element("h4", `Cumulative totals${totals.complete ? "" : " · incomplete"}`),
+          facts(resources(totals, !totals.active_complete)));
+        if (article !== next) register.insertBefore(article, next);
+        next = article.nextSibling;
+        if (id === pilot.dataset.upgrade && pilot.parentNode !== article) article.append(pilot);
+      }
+      warnings.replaceChildren(...data.warnings.map(warning => element("li", warning)));
+      filter();
+      connection.textContent = "";
+    } catch {
+      connection.textContent = "Overview unavailable · data may be stale";
+    } finally {
+      polling = false;
+    }
   };
   refresh();
-  setInterval(refresh, 1000);
+  setInterval(refresh, 2000);
+  return () => {
+    const view = articles.get(pilot.dataset.upgrade);
+    if (view) {
+      if (pilot.parentNode !== view.article) view.article.append(pilot);
+      filter();
+    }
+  };
 }
 
 if (typeof document !== "undefined") {
   const read = async url => {
     const response = await fetch(url);
-    if (!response.ok) throw new Error("Specification unavailable");
+    if (!response.ok) throw new Error(`Unavailable: ${url}`);
     return response.json();
   };
+  const find = selector => document.querySelector(selector);
+  const pilot = find("#pilot");
+  const attachPilot = startOverview(find("#upgrades"), find("#upgrade-search"), find("#upgrade-status"),
+    find("#overview-status"), find("#overview-warnings"), pilot, read);
   Promise.all([read("/specification"), read("/visual-specification")])
-    .then(([spec, visual]) => render(spec, visual))
-    .catch(() => document.querySelector("#upgrade-status").textContent = "Protected specifications unavailable.");
+    .then(([spec, visual]) => {
+      pilot.dataset.upgrade = spec.pilot_upgrade;
+      renderPilot(spec, visual, pilot);
+      attachPilot();
+    })
+    .catch(() => find("#connection").textContent = "Protected specifications unavailable for the pilot view.");
 }
