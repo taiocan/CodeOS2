@@ -1,8 +1,15 @@
 {
   "intent": "Reserve finite synthetic inventory and retry safely after losing a response.",
-  "interface": "Port 8080 on loopback. GET /stock returns remaining stock initially set to five. POST /reservations accepts JSON key and positive integer quantity, returns a reservation id with 201 on creation, 200 on replay, and 409 for conflicting payload or insufficient stock. Persist state under /data.",
-  "checks": ["stock", "idempotency", "journey"],
+  "interface": "Port 8080 on loopback. GET /stock returns remaining stock initially set to five. POST /reservations accepts JSON key and positive integer quantity, returns a reservation id with 201 on creation, 200 on replay, and 409 for conflicting payload or insufficient stock. Persist state under /data. GET /reservations/{id} returns 200 with JSON id, key and quantity for a created reservation, also after a restart, and 404 with a JSON body for an unknown id.",
+  "checks": [
+    "stock",
+    "idempotency",
+    "journey"
+  ],
   "runtime": "python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
   "entry": "server.py",
-  "maintainer_signers": "codeos2-maintainer ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdETuvtQy1ApkOkr+Md3g9EoxqsmC3BwoqvZiJVkbtd"
+  "maintainer_signers": "codeos2-maintainer ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdETuvtQy1ApkOkr+Md3g9EoxqsmC3BwoqvZiJVkbtd",
+  "staged": [
+    "lookup"
+  ]
 }

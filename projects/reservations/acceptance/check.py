@@ -39,7 +39,7 @@ def check(case, phase):
     else:
         raise AssertionError("Reservation service did not start")
 
-    counts = {"stock": 0, "idempotency": 4, "journey": 0}
+    counts = {"stock": 0, "idempotency": 4, "journey": 0, "lookup": 3}
     saved = Path("/observations/reservation.json")
     if phase == "before":
         assert request("/stock") == (200, {"remaining": 5})
@@ -52,10 +52,19 @@ def check(case, phase):
             assert request("/stock") == (200, {"remaining": 4})
             assert reserve("same", 2)[0] == 409
             saved.write_text(json.dumps(identifier))
+        if case == "lookup":
+            status, body = reserve("look", 2)
+            assert status == 201
+            assert request(f"/reservations/{body['id']}") == (200, {"id": body["id"], "key": "look", "quantity": 2})
+            assert request("/reservations/unknown")[0] == 404
+            saved.write_text(json.dumps(body["id"]))
         if case in ("stock", "journey"):
             attempts = race([f"distinct-{index}" for index in range(10)])
             assert [status for status, _ in attempts].count(201) == (5 if case == "stock" else 4)
             assert all(status in (201, 409) for status, _ in attempts)
+    elif case == "lookup":
+        identifier = json.loads(saved.read_text())
+        assert request(f"/reservations/{identifier}") == (200, {"id": identifier, "key": "look", "quantity": 2})
     elif case in ("idempotency", "journey"):
         assert reserve("same") == (200, {"id": json.loads(saved.read_text())})
         assert reserve("same", 2)[0] == 409
