@@ -147,6 +147,35 @@
       ],
       "depends_on": [
         "CO2-001A"
+      ],
+      "objectives": [
+        {
+          "id": "CO2-002-A",
+          "title": "Dashboard simplicity and engineering visibility",
+          "outcome": "The owner understands engineering progress, outstanding decisions and resource consumption from the overview, without inspecting individual authorization records.",
+          "scope": [
+            "Compact upgrade overview and objective matrix",
+            "Inline expandable objective, authorization and evidence details",
+            "Deterministically derived attention indicators",
+            "Correct distinction between registered objectives, upgrade-level activity and unregistered work",
+            "Accurate resource aggregation, including shared authorizations, reservations and incomplete records",
+            "Generic projection of protected architectural requirements, including Minimum Sufficient Complexity",
+            "Missing accounting data shown as missing rather than zero, and authorization history links taken from any authorization event of a ledger"
+          ],
+          "acceptance_conditions": [
+            "Progress and material outstanding decisions are understandable from the overview.",
+            "Verification, working baseline and protected integration remain distinguishable.",
+            "No duplicated resource accounting or inflated objective counts.",
+            "Missing data is never represented as zero.",
+            "Historical discrepancies remain visible without falsely implying unresolved decisions.",
+            "Agent-reported information remains distinguishable from trusted evidence.",
+            "All existing substantive evidence remains accessible.",
+            "Newly registered objectives and architectural requirements appear automatically.",
+            "Existing verification and accounting guarantees remain intact."
+          ],
+          "constraints": "Preserve the read-only dashboard architecture and existing specification, development, verification and acceptance semantics. Reuse authoritative records and existing projection mechanisms. No persistent dashboard state, new lifecycle model, alert subsystem, AI-generated statuses or frontend framework. One bounded objective after CO2-001A acceptance on the permanent isolated engineering infrastructure; reuse existing dashboard fixtures.",
+          "depends_on": []
+        }
       ]
     },
     {
