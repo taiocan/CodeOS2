@@ -11,8 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-PRIMARY_DB_PATH = Path("/data/reservations.sqlite3")
-FALLBACK_DB_PATH = Path(__file__).resolve().parent / ".data" / "reservations.sqlite3"
+DB_PATH = Path("/data/reservations.sqlite3")
 HOST = "127.0.0.1"
 PORT = 8080
 # The reservation contract starts the synthetic inventory at five units.
@@ -46,17 +45,6 @@ def _init_db(path: Path) -> None:
         )
 
 
-def _ensure_db() -> Path:
-    for path in (PRIMARY_DB_PATH, FALLBACK_DB_PATH):
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _init_db(path)
-            return path
-        except (OSError, sqlite3.Error):
-            continue
-    raise RuntimeError("unable to initialize reservation database")
-
-
 class ReservationStore:
     def __init__(self, db_path: Path):
         self.db_path = db_path
@@ -72,6 +60,15 @@ class ReservationStore:
         with self._connect() as conn:
             row = conn.execute("SELECT remaining FROM inventory WHERE id = 1").fetchone()
             return int(row["remaining"])
+
+    def get_reservation(self, reservation_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT reservation_id AS id, reservation_key AS key, quantity "
+                "FROM reservations WHERE reservation_id = ?",
+                (reservation_id,),
+            ).fetchone()
+            return dict(row) if row is not None else None
 
     def reserve(self, key: str, quantity: int) -> tuple[int, str]:
         with self._connect() as conn:
@@ -112,7 +109,9 @@ STORE: ReservationStore | None = None
 def store() -> ReservationStore:
     global STORE
     if STORE is None:
-        STORE = ReservationStore(_ensure_db())
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _init_db(DB_PATH)
+        STORE = ReservationStore(DB_PATH)
     return STORE
 
 
@@ -149,6 +148,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/stock":
             self._send_json(HTTPStatus.OK, {"remaining": store().get_stock()})
             return
+        prefix = "/reservations/"
+        if path.startswith(prefix):
+            reservation_id = path[len(prefix):]
+            if reservation_id and "/" not in reservation_id:
+                reservation = store().get_reservation(reservation_id)
+                if reservation is not None:
+                    self._send_json(HTTPStatus.OK, reservation)
+                    return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -182,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    _ensure_db()
+    store()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     try:
         server.serve_forever()
