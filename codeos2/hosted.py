@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from . import budget, relay
-from .accept import git, inspect, require, validate_receipt
+from .accept import git, inspect, mandatory, require, validate_receipt
 from .dashboard import record
 from .watch import watch
 
@@ -131,7 +131,7 @@ def resume(operation, persist):
     require({key: value for key, value in receipt.items() if key != "results"} ==
             {key: value for key, value in expected.items() if key != "results"},
             "Rejected receipt is for different acceptance inputs")
-    require(set(results) == {f"approved/{case}" for case in contract["checks"]}
+    require(set(results) == {f"approved/{case}" for case in mandatory(contract, "product")}
             and set(results.values()) <= {"pass", "fail"}, "Rejected receipt is missing mandatory results")
     failures = ", ".join(case for case, verdict in results.items() if verdict == "fail")
     require(failures, "Verification infrastructure or promotion needs operator attention")

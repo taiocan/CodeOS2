@@ -30,6 +30,12 @@ def sha(value):
     return value
 
 
+def mandatory(contract, mode):
+    if mode == "product":
+        return contract["checks"] + contract.get("staged", [])
+    return contract["checks"]
+
+
 def inspect(project, base, candidate, mode):
     sha(base)
     sha(candidate)
@@ -60,6 +66,9 @@ def inspect(project, base, candidate, mode):
             keys.write_text(contract["maintainer_signers"] + "\n")
             git("-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={keys}", "verify-commit", candidate)
     require(contract["checks"], "At least one mandatory check is required")
+    staged = contract.get("staged", [])
+    require(isinstance(staged, list) and all(isinstance(case, str) and case for case in staged),
+            "Staged checks must be a list of non-empty strings")
     product = f"{prefix}/product"
     authority = f"{prefix}/acceptance"
     receipt = {"candidate": candidate, "baseline": base, "project": prefix, "mode": mode,
@@ -73,6 +82,12 @@ def inspect(project, base, candidate, mode):
     if mode == "maintenance":
         proposed = json.loads(git("show", f"{candidate}:{prefix}/contract.json"))
         require(proposed["checks"], "At least one proposed check is required")
+        proposed_staged = proposed.get("staged", [])
+        require(isinstance(proposed_staged, list)
+                and all(isinstance(case, str) and case for case in proposed_staged),
+                "Staged checks must be a list of non-empty strings")
+        require(all(case in proposed["checks"] or case in proposed_staged for case in staged),
+                "A staged check cannot be dropped")
         require(proposed["entry"] == contract["entry"] and proposed["runtime"] == contract["runtime"],
                 "Runtime changes need separate framework maintenance")
         receipt["proposed_checks"] = proposed["checks"]
@@ -137,7 +152,9 @@ def verify(contract, product, authority, receipt):
             suites.append(root / "proposed")
             export_tree(receipt["candidate"], authority, suites[-1])
         for suite in suites:
-            for case in receipt.get("proposed_checks", contract["checks"]) if suite.name == "proposed" else contract["checks"]:
+            cases = (receipt["proposed_checks"] if suite.name == "proposed"
+                     else mandatory(contract, receipt["mode"]))
+            for case in cases:
                 key = f"{suite.name}/{case}"
                 try:
                     exercise(runtime, root / "product", suite, case, contract["entry"])
@@ -177,7 +194,7 @@ def run_case(runtime, product, suite, case, entry, name, common, observations):
 
 
 def validate_receipt(contract, expected, actual):
-    suites = {"approved": contract["checks"]}
+    suites = {"approved": mandatory(contract, expected["mode"])}
     if expected["mode"] == "maintenance":
         suites["proposed"] = expected["proposed_checks"]
     results = {f"{suite}/{case}": "pass" for suite, cases in suites.items() for case in cases}
