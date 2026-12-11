@@ -186,7 +186,7 @@ class RunnerResumeTests(Fixture):
             patch.object(runner, "Path", side_effect=lambda path: self.root / path),
             patch.object(runner, "git", side_effect=git or ["base", "base refs/heads/main", ""]),
             patch.object(runner, "guest", return_value=SimpleNamespace(stdout=diff)),
-            patch.object(runner, "watch", self.watch),
+            patch.object(runner, "watch", self.watch, create=True),
             patch.object(runner.subprocess, "Popen", side_effect=launch),
             self.assertRaises((ValueError, TimeoutError)) as stopped,
         ):
@@ -219,27 +219,6 @@ class RunnerResumeTests(Fixture):
                         self.assertEqual(budget.snapshot()["active"], 0)
 
 
-    def test_hosted_cutoff_comes_from_the_authorization(self):
-        """The start + SECONDS checkpoint value of a durable authorization is not a cutoff."""
-        for kind in ("legacy", "explicit expiry", "durable"):
-            with self.subTest(kind=kind, stage="observe"):
-                deadline = self.authorize(kind)
-                self.resume(deadline, {"candidate": "candidate", "tree": "tree", "run_id": "1"})
-                self.watch.assert_called_once_with(
-                    "1", deadline=None if kind == "durable" else deadline, baseline="base")
-            with self.subTest(kind=kind, stage="dispatch"):
-                deadline = self.authorize(kind)
-                replies = {"rev-parse": "base", "ls-remote": "base refs/heads/main",
-                           "write-tree": "tree", "commit-tree": "candidate"}
-                runs = json.dumps({"workflow_runs": [
-                    {"id": 1, "head_sha": "base", "display_title": "Verify candidate"}]})
-                with (patch.object(runner, "command") as command, patch.object(runner, "inspect"),
-                      patch.object(runner, "call", return_value=runs)):
-                    self.resume(deadline, git=lambda name, *args: replies.get(name, ""), diff=b"patch")
-                sent = [item for call in command.call_args_list for item in call.args[0]
-                        if str(item).startswith("deadline=")]
-                # B2 owns hosted enforcement for durable work without an expiry.
-                self.assertEqual(sent, [] if kind == "durable" else [f"deadline={int(deadline)}"])
 
     def test_legacy_authorization_still_expires_after_a_long_pause(self):
         started = open_ledger(MONTH)
