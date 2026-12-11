@@ -112,8 +112,10 @@ def verify_framework(root, receipt):
          "-v", f"{root / 'framework'}:/candidate/codeos2:ro",
          "-v", f"{root / 'framework-tests'}:/checks:ro",
          "-e", "PYTHONPATH=/candidate",
-         runtime, "python", "-B", "-m", "unittest", "discover", "-s", "/checks", "-v"),
-        timeout=90, check=False,
+         # Staged checks are obligations of the next framework candidate. Its own commit activates them.
+         runtime, "sh", "-c", "python -B -m unittest discover -s /checks -v && "
+         "if [ -d /checks/staged ]; then python -B -m unittest discover -s /checks/staged -v; fi"),
+        timeout=180, check=False,
     )
     receipt["results"]["framework/baseline-tests"] = "pass" if result.returncode == 0 else "fail"
 
