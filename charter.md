@@ -253,6 +253,16 @@ Do not introduce mandatory lifecycle stages, DBA equivalents, custom policy engi
 
 Simplification is continuous engineering behavior, not a separate workflow stage, approval gate or documentation obligation.
 
+### Minimum Sufficient Complexity
+
+A permanent, cross-cutting architectural requirement of CodeOS2 and of every engineering execution it performs:
+
+**Treat every additional mechanism as a liability until its contribution to required system properties or engineering economics is demonstrated.**
+
+- For a consequential architectural decision, keep concise evidence of the simpler alternative considered and why the additional complexity is justified, with the change it belongs to.
+- State whether an architectural claim is a mechanically verified invariant, enforced by a check that fails when it is violated, or a qualitative judgment. Do not present a judgment as an invariant.
+- This requirement adds no governance subsystem, mandatory review artifact, compliance score or lifecycle gate.
+
 ## 9. Pilot Scope
 
 Build the smallest working vertical slice of the reusable framework:

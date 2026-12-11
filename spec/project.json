@@ -114,7 +114,9 @@
         "Approved, actual and proposed architecture with impact",
         "Baseline health and specification, implementation and evidence drilldowns",
         "Dashboard reconstruction without derived caches",
-        "Second project on the shared runner and renderer"
+        "Second project on the shared runner and renderer",
+        "Architectural requirements view separating mechanically verified invariants from qualitative judgments",
+        "Lower engineering preparation and integration overhead, measured against CO2-001A"
       ],
       "depends_on": [
         "CO2-001A"
