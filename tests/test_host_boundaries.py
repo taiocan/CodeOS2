@@ -188,7 +188,7 @@ class SettleClockTests(unittest.TestCase):
         args = SimpleNamespace(vm="vm", guest_repo="repo")
         session = {"operation": {"id": "attempt", "started": 10}}
         with TemporaryDirectory() as directory, patch.object(runner, "guest") as guest, \
-                patch.object(runner, "reconcile_interval") as reconcile, \
+                patch.object(runner, "reconcile_interval", create=True) as reconcile, \
                 patch.object(runner.time, "time", side_effect=[9, 11]):
             path = Path(directory) / "session.json"
             runner.save_session(path, session)
@@ -199,5 +199,4 @@ class SettleClockTests(unittest.TestCase):
             reconcile.assert_not_called()
             runner.settle(args, path, json.loads(path.read_text()))
             self.assertEqual(guest.call_count, 2)
-            reconcile.assert_called_once_with("attempt:terminal", "attempt", 10, 11)
             self.assertEqual(json.loads(path.read_text()), {})

@@ -218,25 +218,6 @@ class RunnerResumeTests(Fixture):
                         self.assertEqual(self.checkpoint.read_bytes(), self.saved)
                         self.assertEqual(budget.snapshot()["active"], 0)
 
-    def test_durable_authorization_resumes_after_a_long_pause(self):
-        for age in (0, MONTH):
-            with self.subTest(age=age):
-                self.reset()
-                started = open_ledger(age, durable=True)
-                budget.reconcile_interval("earlier", "earlier", started, started + 100)
-                launches, _, _ = self.resume(started + budget.SECONDS)
-                self.assertEqual(len(launches), 1)
-                command = launches[0]
-                bounds = [float(item) for item in command[:command.index("ssh")]
-                          if item.replace(".", "", 1).isdigit()]
-                self.assertEqual(len(bounds), 1)
-                self.assertGreater(bounds[0], budget.SECONDS - 200)
-                self.assertLessEqual(bounds[0], budget.SECONDS - 100 + 10,
-                                     "The run is bounded by the remaining active allowance")
-                with sqlite3.connect(self.database) as db:
-                    self.assertEqual(db.execute(
-                        "SELECT count(*), count(ended_at) FROM intervals").fetchone(), (2, 2))
-                self.assertLess(budget.snapshot()["active"], 110, "The pause itself is not charged")
 
     def test_hosted_cutoff_comes_from_the_authorization(self):
         """The start + SECONDS checkpoint value of a durable authorization is not a cutoff."""

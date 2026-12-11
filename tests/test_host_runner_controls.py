@@ -108,19 +108,18 @@ class FreeHandCompletion(unittest.TestCase):
         process = SimpleNamespace(stdout=[json.dumps(event) for event in events], wait=lambda: 0, poll=lambda: 0)
         args = SimpleNamespace(vm="guest", guest_repo="/repo", resume=True)
         with TemporaryDirectory() as directory, patch.object(runner, "record"), patch.object(runner, "guest"), \
-                patch.object(runner.subprocess, "Popen") as start:
+                patch.object(runner, "reconcile_interval", create=True), patch.object(runner.subprocess, "Popen") as start:
             start.return_value.__enter__.return_value = process
             path = Path(directory) / "session.json"
             with self.assertRaisesRegex(ValueError, "did not finish"):
-                runner.freehand_turn(args, path, session, "fix", lambda: 60, None,
-                                     framework=True, vm_accounted=True)
+                runner.freehand_turn(args, path, session, "fix", lambda: 60, None, framework=True)
             self.assertNotIn("turn_finished", session)
             self.assertEqual(json.loads(path.read_text())["freehand_session"], "native-id")
             self.assertIn("--effort medium --resume native-id", start.call_args.args[0][-1])
             for status in ("done", "replied"):
                 with self.subTest(status=status):
                     process.stdout[-1] = json.dumps({"type": "result", "status": status})
-                    runner.freehand_turn(args, path, session, "fix", lambda: 60, None, framework=True, vm_accounted=True)
+                    runner.freehand_turn(args, path, session, "fix", lambda: 60, None, framework=True)
                     self.assertTrue(session.pop("turn_finished"))
 
 
