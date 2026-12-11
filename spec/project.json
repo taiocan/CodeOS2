@@ -80,6 +80,14 @@
           ]
         },
         {
+          "id": "CO2-001A-D",
+          "title": "Visual engineering consistency",
+          "outcome": "The dashboard derives every upgrade, objective, authorization and resource total from the specification and the ledgers, and keeps specification, development, verification, acceptance and agent reports apart.",
+          "depends_on": [
+            "CO2-001A-E"
+          ]
+        },
+        {
           "id": "CO2-001A-B2",
           "title": "Hosted dispatch, cancellation and promotion",
           "outcome": "Each candidate is dispatched at most once, hosted work is reconciled after interruption, and expired work is not promoted.",
