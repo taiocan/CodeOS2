@@ -17,6 +17,42 @@
       "statement": "Rent intelligence. Own engineering capability and authority."
     }
   ],
+  "product_requirements": [
+    {
+      "id": "R-INTENT",
+      "statement": "Consequential owner requests become persistent engineering directions: permanent requirements, current objectives, acceptance conditions and boundaries, applied through stable agent instructions and recorded in this specification.",
+      "links": [
+        "spec/agent-instructions.md",
+        "spec/strategic_foundation.md",
+        "spec/project.json"
+      ]
+    },
+    {
+      "id": "R-CONTINUITY",
+      "statement": "Requirements, contracts, architecture, interfaces, implementation and verification evidence stay traceably connected; approved requirements persist until modified or retired under human authority.",
+      "links": [
+        "spec/project.json",
+        "charter.md"
+      ]
+    },
+    {
+      "id": "R-LIVING-SPEC",
+      "statement": "The read-only dashboard renders the complete intended product from authoritative specifications, including functionality not yet implemented, with direct links to authoritative sources and no manually assigned status.",
+      "links": [
+        "codeos2/dashboard.py",
+        "codeos2/dashboard.mjs"
+      ]
+    },
+    {
+      "id": "R-VERIFICATION",
+      "statement": "Every verifiable core requirement has an independently reproducible verification procedure whose latest result, revision and evidence are accessible; mandatory safety, authority and integration checks are preserved.",
+      "links": [
+        "codeos2/accept.py",
+        ".github/workflows/accept.yml",
+        "tests/"
+      ]
+    }
+  ],
   "objectives": [
     {
       "id": "understand",
@@ -272,6 +308,26 @@
       ],
       "depends_on": [
         "CO2-002"
+      ],
+      "objectives": [
+        {
+          "id": "CO2-003-A",
+          "title": "Accessible requirements and evidence",
+          "outcome": "The owner reaches every product requirement and its files, and every candidate commit, directly from the read-only dashboard.",
+          "scope": [
+            "Product requirements from the specification, collapsed, with safe links to their files on GitHub",
+            "Candidate SHAs in the register linked to their commits"
+          ],
+          "acceptance_conditions": [
+            "Independent overview and page checks pass with all protected checks.",
+            "Actual browser screenshots are reviewed and accepted by the owner.",
+            "Existing verification, accounting and evidence semantics are unchanged."
+          ],
+          "constraints": "Evidence-Driven Contracts applied as a working method. Read-only dashboard; frozen structure; no new state, served paths or write paths. $2 model expenditure, 900 s active execution, 60 minutes total engineering, one repair round for implementation defects only, no renewal.",
+          "depends_on": [
+            "CO2-002-C"
+          ]
+        }
       ]
     },
     {
