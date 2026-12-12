@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""Give each check its own guest home and temporary directory. Everything else is the real ssh."""
+import os
+import sys
+arguments = sys.argv[1:]
+home = os.environ.get("CHECK_GUEST_HOME")
+if home and "--" in arguments and len(arguments) > arguments.index("--") + 2:
+    arguments[-1] = f"export HOME={home} TMPDIR={home}-tmp; mkdir -p $HOME $TMPDIR; cd; {arguments[-1]}"
+os.execv("/usr/bin/ssh", ["ssh", *arguments])

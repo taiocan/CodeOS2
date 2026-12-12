@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "$@" >> "$CHECK_GH_LOG"
+exit 1
