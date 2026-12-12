@@ -25,6 +25,24 @@ class DashboardProjectionTests(unittest.TestCase):
         self.assertEqual({u["id"]: u["outcome"] for u in overview["upgrades"]},
                          {"ZED-9": "o", "ABC-1": "o", "EXTRA": None})
 
+    def test_projects_mission_principles_and_registered_success_conditions(self):
+        overview = dashboard.overview()
+        self.assertIsNone(overview["mission"])
+        self.assertEqual(overview["principles"], [])
+        principles = [{"id": "simplicity", "title": "Simplicity", "statement": "Simple."}]
+        upgrade = {**fixture.SPEC["upgrades"][0], "objectives": [
+            {"id": "ZED-9-Q", "title": "Q", "outcome": "Understood.", "acceptance_conditions": ["Checks pass."]},
+            {"id": "ZED-9-R", "title": "R"}]}
+        self.spec({**fixture.SPEC, "mission": "Why.", "principles": principles,
+                   "upgrades": [upgrade, *fixture.SPEC["upgrades"][1:]]})
+        overview = dashboard.overview()
+        self.assertEqual((overview["mission"], overview["principles"]), ("Why.", principles))
+        entries = {e["id"]: e for u in overview["upgrades"] for e in u["objectives"]}
+        self.assertEqual((entries["ZED-9-Q"]["outcome"], entries["ZED-9-Q"]["acceptance_conditions"]),
+                         ("Understood.", ["Checks pass."]))
+        self.assertNotIn("outcome", entries["ZED-9-R"])
+        self.assertNotIn("acceptance_conditions", entries["ZED-9-R"])
+
     def test_projects_only_contract_fields_from_matching_journal_paths(self):
         event = (1, "direction", {"upgrade": "ZED-9", "objective": "ZED-9-Q", "authorization": "closed"})
         self.journal("objectives/q/checkout/.codeos2", event)

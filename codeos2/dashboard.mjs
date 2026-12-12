@@ -319,7 +319,20 @@ function list(items) {
   return node;
 }
 
-function renderHighlights(data, {permanent, current, decisions}) {
+function remaining(records) {
+  const open = records.filter(record => record.state === "open");
+  const left = (used, limit) => open.every(r => Number.isFinite(r[used]) && Number.isFinite(r[limit]))
+    ? open.reduce((sum, r) => sum + r[limit] - r[used], 0) : null;
+  return `Remaining investment: ${cost(left("spent_usd", "limit_usd"))} · ${elapsed(left("active_seconds", "limit_seconds"))}`;
+}
+
+function renderHighlights(data, {foundation, permanent, current, decisions}) {
+  const principles = (data.principles ?? []).map(({title, statement}) => {
+    const card = element("section", undefined, "card");
+    card.append(element("h2", title), element("p", statement));
+    return card;
+  });
+  foundation?.replaceChildren(...(data.mission != null ? [element("p", data.mission, "mission")] : []), ...principles);
   const cards = (data.objectives ?? []).map(({title, statement, capabilities, direction}) => {
     const card = element("section", undefined, "card");
     card.append(element("h2", title), element("p", statement), list(capabilities));
@@ -329,7 +342,14 @@ function renderHighlights(data, {permanent, current, decisions}) {
   permanent?.replaceChildren(...(cards.length ? cards : [element("p", "Permanent objectives unavailable")]));
   const active = data.upgrades.flatMap(({objectives}) => objectives
     .filter(entry => entry.authorizations.some(record => record.state === "open"))
-    .map(({id, title}) => element("p", `${id} · ${title}`)));
+    .map(({id, title, outcome, acceptance_conditions: conditions, authorizations}) => {
+      const section = element("div");
+      section.append(element("h3", `${id} · ${title}`));
+      if (outcome != null) section.append(element("p", outcome));
+      if (conditions?.length) section.append(element("h4", "Success conditions"), list(conditions));
+      section.append(element("p", remaining(authorizations), "muted"));
+      return section;
+    }));
   const outstanding = data.upgrades.flatMap(({attention}) => (attention ?? [])
     .map(({entry, reason}) => element("p", `${entry} · ${reason}`, "attention")));
   current?.replaceChildren(element("h2", "Current objective"),
@@ -407,6 +427,11 @@ function renderEntry(entry, kind, open) {
 
 export function startOverview(register, search, status, connection, warnings, pilot, read, requirements, highlights = {}) {
   const articles = new Map();
+  // Accepted, inactive and planned upgrades stay complete, one click away, below the active ones.
+  const group = element("details");
+  const groupSummary = element("summary");
+  const others = element("div");
+  group.append(groupSummary, others);
   let polling = false;
   const filter = () => {
     const query = search.value.trim().toLowerCase();
@@ -431,11 +456,12 @@ export function startOverview(register, search, status, connection, warnings, pi
           articles.delete(id);
         }
       }
-      let next = register.firstChild;
+      const othersList = [];
       for (const upgrade of data.upgrades) {
         const {id, title, registered, objectives, totals} = upgrade;
         if (!articles.has(id)) {
           const article = element("article");
+          const heading = element("div");
           const content = element("div");
           const scroll = element("div", undefined, "table-scroll");
           scroll.setAttribute("tabindex", "0");
@@ -453,20 +479,23 @@ export function startOverview(register, search, status, connection, warnings, pi
           table.append(head, matrix);
           scroll.append(table);
           const accounting = element("div");
-          article.append(content, scroll, accounting);
-          articles.set(id, {article, content, matrix, accounting});
+          article.append(heading, content, scroll, accounting);
+          articles.set(id, {article, heading, content, matrix, accounting});
         }
         const view = articles.get(id);
-        const {article, content, matrix, accounting} = view;
+        const {article, heading, content, matrix, accounting} = view;
         view.searchable = [id, title, ...objectives.flatMap(entry => [entry.id, entry.title])].join(" ").toLowerCase();
         const named = objectives.filter(entry => entryKind(entry, id) === "objective");
         const integrated = named.filter(entry => entry.acceptance.state === "integrated").length;
         const baselines = named.filter(entry => entry.acceptance.state === "working baseline").length;
-        content.replaceChildren(element("h3", `${id} · ${title}`),
+        const records = objectives.flatMap(entry => entry.authorizations);
+        heading.replaceChildren(element("h3", `${id} · ${title}`),
           element("p", upgrade.acceptance === "accepted" ? "Accepted" :
+            records.some(record => record.state === "open") ? "Active" :
+            !records.length && registered ? "Planned" :
             `Specification: ${registered ? "Registered" : "Not registered"}`, "muted"));
-        if (upgrade.outcome != null) content.append(element("p", upgrade.outcome));
-        content.append(element("p", `${integrated} of ${named.length} objectives integrated · ${baselines} with a working baseline`));
+        if (upgrade.outcome != null) heading.append(element("p", upgrade.outcome));
+        content.replaceChildren(element("p", `${integrated} of ${named.length} objectives integrated · ${baselines} with a working baseline`));
         for (const {entry, reason} of upgrade.attention ?? []) {
           content.append(element("p", `Attention: ${entry} · ${reason}`, "attention"));
         }
@@ -474,7 +503,6 @@ export function startOverview(register, search, status, connection, warnings, pi
         const open = new Set(Array.from(matrix.children)
           .filter(row => row.children[0].children[2].open).map(row => row.dataset.entry));
         matrix.replaceChildren(...objectives.map(entry => renderEntry(entry, entryKind(entry, id), open.has(entry.id))));
-        const records = objectives.flatMap(entry => entry.authorizations);
         const spendPartial = records.some(record => !Number.isFinite(record.spent_usd));
         const spendKnown = !spendPartial || records.some(record => Number.isFinite(record.spent_usd));
         const activeKnown = totals.active_complete || records.some(record => Number.isFinite(record.active_seconds));
@@ -482,9 +510,13 @@ export function startOverview(register, search, status, connection, warnings, pi
           facts(resources({...totals, spent_usd: spendKnown ? totals.spent_usd : null,
             active_seconds: activeKnown ? totals.active_seconds : null},
           {spendPartial, activePartial: !totals.active_complete})));
-        if (article !== next) register.insertBefore(article, next);
-        next = article.nextSibling;
+        const active = records.some(record => record.state === "open");
+        (active ? register : others).append(article);
+        if (!active) othersList.push(`${id} · ${upgrade.acceptance === "accepted" ? "Accepted" : records.length ? "Inactive" : "Planned"}`);
       }
+      groupSummary.textContent = `Other upgrades: ${othersList.join(", ")}`;
+      group.hidden = !othersList.length;
+      register.append(group);
       warnings.replaceChildren(...data.warnings.map(warning => element("li", warning)));
       requirements?.replaceChildren(...(data.requirements ?? []).map(({heading, statement}) => {
         const item = element("li");
@@ -515,7 +547,7 @@ if (typeof document !== "undefined") {
   const pilot = find("#pilot");
   const filterUpgrades = startOverview(find("#upgrades"), find("#upgrade-search"), find("#upgrade-status"),
     find("#overview-status"), find("#overview-warnings"), pilot, read, find("#requirements"), {
-      permanent: find("#objectives"), current: find("#current"), decisions: find("#decisions"),
+      foundation: find("#foundation"), permanent: find("#objectives"), current: find("#current"), decisions: find("#decisions"),
     });
   Promise.all([read("/specification"), read("/visual-specification")])
     .then(([spec, visual]) => {

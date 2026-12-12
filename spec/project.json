@@ -4,32 +4,47 @@
     "charter.md",
     "DONE.md"
   ],
+  "mission": "Understand what is worth building, deliver the simplest sufficient solution, and continuously improve the ability to do both.",
+  "principles": [
+    {
+      "id": "simplicity",
+      "title": "Simplicity",
+      "statement": "As simple as possible, but not simpler. Subtractive and comparative engineering apply to every objective."
+    },
+    {
+      "id": "sovereignty",
+      "title": "Sovereignty",
+      "statement": "Rent intelligence. Own engineering capability and authority."
+    }
+  ],
   "objectives": [
     {
       "id": "understand",
       "title": "Understand",
-      "statement": "Persistent intent and standardized engineering transparency.",
+      "statement": "Persistent, transparent engineering understanding.",
       "capabilities": [
         "Persistent engineering intent",
-        "Standardized, understandable visual engineering"
+        "Standardized visual engineering"
       ]
     },
     {
       "id": "deliver",
       "title": "Deliver",
-      "statement": "Productive autonomous software delivery.",
+      "statement": "Useful, independently verified software.",
       "capabilities": [
-        "Evidence-Driven Contracts and independent verification",
-        "Subtractive engineering"
+        "Protected autonomous development",
+        "Evidence-Driven Contracts",
+        "Independent verification"
       ]
     },
     {
       "id": "evolve",
       "title": "Evolve",
-      "statement": "Atomic architecture, localized changes and decreasing maintenance effort.",
+      "statement": "Easier subsequent changes and increasing engineering capability.",
       "capabilities": [
-        "Atomic architecture and locality of change",
-        "Comparative engineering"
+        "Atomic architecture",
+        "Continuous simplification",
+        "Cumulative private learning"
       ],
       "direction": "Cumulative Engineering Intelligence (not active)"
     }

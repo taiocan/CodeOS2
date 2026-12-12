@@ -329,8 +329,11 @@ def overview():
         upgrades[uid] = dict(id=uid, title=title, registered=registered, objectives=[],
                              acceptance=acceptance, attention=[], outcome=outcome)
 
-    def add_entry(uid, eid, title, kind):
+    def add_entry(uid, eid, title, kind, registered=None):
         entry = dict(id=eid, title=title, registered=kind != "unregistered", kind=kind)
+        for field in ("outcome", "acceptance_conditions"):
+            if isinstance(registered, dict) and field in registered:
+                entry[field] = registered[field]
         upgrades[uid]["objectives"].append(entry)
         entries[uid, eid] = entry
 
@@ -341,7 +344,7 @@ def overview():
         add_upgrade(uid, upgrade.get("title"), True, status, upgrade.get("outcome"))
         if upgrade.get("objectives"):
             for objective in upgrade["objectives"]:
-                add_entry(uid, objective["id"], objective.get("title"), "objective")
+                add_entry(uid, objective["id"], objective.get("title"), "objective", objective)
         else:
             add_entry(uid, uid, upgrade.get("title"), "upgrade")
 
@@ -405,7 +408,8 @@ def overview():
         )
     return dict(warnings=sorted(warnings), upgrades=list(upgrades.values()),
                 requirements=_requirements(specification.get("direction", ())),
-                objectives=specification.get("objectives", []))
+                objectives=specification.get("objectives", []),
+                mission=specification.get("mission"), principles=specification.get("principles", []))
 
 
 class Dashboard(BaseHTTPRequestHandler):

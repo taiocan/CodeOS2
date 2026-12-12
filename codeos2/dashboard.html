@@ -15,9 +15,13 @@ a,summary,#connection{color:var(--accent)}
 input{padding:.25rem .5rem;border:1px solid var(--line);border-radius:.35rem;background:var(--panel);color:var(--text);max-width:55vw}
 article,.card,.layer{background:var(--panel);border:1px solid var(--line);border-radius:.55rem;padding:.7rem .85rem}
 #objectives,#highlights,.layers{display:grid;gap:.55rem;margin-block:.5rem}
+#foundation{display:grid;gap:.55rem;margin-block:.5rem;grid-template-columns:repeat(2,minmax(0,1fr))}
+.mission{grid-column:1/-1;font-size:1.125rem;margin:0}
+article>details>summary{list-style-position:outside;margin-left:1rem}
+article>details>summary>*{margin-bottom:.2rem}
 #objectives,.layers{grid-template-columns:repeat(3,minmax(0,1fr))}
 #highlights{grid-template-columns:repeat(2,minmax(0,1fr))}
-@media(max-width:48rem){#objectives,#highlights,.layers{grid-template-columns:1fr}}
+@media(max-width:48rem){#foundation,#objectives,#highlights,.layers{grid-template-columns:1fr}}
 .card p:last-child,.card ul:last-child{margin-bottom:0}
 #highlights section{padding:.35rem 0}
 article{margin-block:.55rem}
@@ -39,6 +43,7 @@ ol,ul{padding-left:1.25rem}
 pre{white-space:pre-wrap}
 </style>
 <header><h1>CodeOS2</h1><p><a href="/specification">Project specification</a></p></header>
+<section id="foundation" aria-label="Strategic foundation"></section>
 <section id="objectives" aria-label="Permanent objectives"><p>Permanent objectives unavailable</p></section>
 <main>
 <div id="highlights">
