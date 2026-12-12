@@ -4,6 +4,36 @@
     "charter.md",
     "DONE.md"
   ],
+  "objectives": [
+    {
+      "id": "understand",
+      "title": "Understand",
+      "statement": "Persistent intent and standardized engineering transparency.",
+      "capabilities": [
+        "Persistent engineering intent",
+        "Standardized, understandable visual engineering"
+      ]
+    },
+    {
+      "id": "deliver",
+      "title": "Deliver",
+      "statement": "Productive autonomous software delivery.",
+      "capabilities": [
+        "Evidence-Driven Contracts and independent verification",
+        "Subtractive engineering"
+      ]
+    },
+    {
+      "id": "evolve",
+      "title": "Evolve",
+      "statement": "Atomic architecture, localized changes and decreasing maintenance effort.",
+      "capabilities": [
+        "Atomic architecture and locality of change",
+        "Comparative engineering"
+      ],
+      "direction": "Cumulative Engineering Intelligence (not active)"
+    }
+  ],
   "upgrades": [
     {
       "id": "CO2-001",
@@ -134,16 +164,14 @@
     },
     {
       "id": "CO2-002",
-      "title": "Atomic module boundaries and complete engineering views",
-      "outcome": "Make architecture and current guarantees inspectable in CodeOS2 and a second synthetic project.",
+      "title": "Standardized visual engineering",
+      "outcome": "The owner understands every upgrade from one standardized dashboard: permanent objectives and their capabilities, persistent intent, architecture, progress, contracts, resources and evidence, with progressive disclosure, accepted through actual browser verification and explicit human visual acceptance.",
       "capabilities": [
-        "Mechanically protected responsibility boundaries",
-        "Approved, actual and proposed architecture with impact",
-        "Baseline health and specification, implementation and evidence drilldowns",
-        "Dashboard reconstruction without derived caches",
-        "Second project on the shared runner and renderer",
-        "Architectural requirements view separating mechanically verified invariants from qualitative judgments",
-        "Lower engineering preparation and integration overhead, measured against CO2-001A"
+        "Permanent objectives and their capabilities",
+        "Persistent intent and the contract of every authorization, or an explicit statement that none exists",
+        "Approved architecture and boundaries as currently recorded",
+        "Progress, resources and evidence per upgrade, with progressive disclosure",
+        "Dashboard reconstruction without derived caches"
       ],
       "depends_on": [
         "CO2-001A"
@@ -196,21 +224,64 @@
           "depends_on": [
             "CO2-002-A"
           ]
+        },
+        {
+          "id": "CO2-002-C",
+          "title": "Standardized dashboard",
+          "outcome": "The owner understands every upgrade from one standardized dashboard: Understand, Deliver and Evolve always visible, persistent intent, understandable progress and outstanding decisions, and contracts and verification evidence through progressive disclosure.",
+          "scope": [
+            "Permanent objectives with their capabilities, always visible",
+            "Current objective and outstanding decisions first",
+            "One standardized presentation for every upgrade, with its intended outcome and one compact row per entry",
+            "Each authorization's contract, or Contract unavailable, and its evidence inside collapsed details"
+          ],
+          "acceptance_conditions": [
+            "Independent overview and page checks pass with all accepted checks.",
+            "Actual browser screenshots at 1600 px and 390 px are reviewed and explicitly accepted by the owner.",
+            "Existing verification, accounting and evidence semantics are unchanged."
+          ],
+          "constraints": "Reuse existing data and mechanisms. Read-only projection; no new state, served paths, dependencies or frameworks. Bounded investment: $3 model expenditure, 1,200 s active execution, 60 minutes total engineering time, initial implementation plus one repair.",
+          "depends_on": [
+            "CO2-002-A"
+          ]
         }
       ]
     },
     {
       "id": "CO2-003",
-      "title": "Shadow qualification of selective verification",
-      "outcome": "Establish where independent evidence reuse is safe and economically beneficial.",
+      "title": "Evidence-Driven Contracts",
+      "outcome": "Contracts specify observable behaviour with realistic fixtures and proportionate verification, applied with subtractive review and comparative engineering, and unnecessary repair feedback falls measurably.",
       "capabilities": [
-        "Shadow reuse compared with full mandatory results",
-        "Mechanical isolation and input equivalence",
-        "Invalidation and broader verification on uncertainty",
-        "Measured time and cost savings before approved activation"
+        "Observable-behaviour contracts and realistic fixtures",
+        "Proportionate verification controls"
       ],
       "depends_on": [
         "CO2-002"
+      ]
+    },
+    {
+      "id": "CO2-006",
+      "title": "Atomic architecture",
+      "outcome": "Meaningful responsibility boundaries, owned state, explicit interfaces and dependencies are demonstrated through real localized changes.",
+      "capabilities": [
+        "Mechanically protected responsibility boundaries",
+        "Architectural requirements separating mechanically verified invariants from qualitative judgments",
+        "Approved, actual and proposed architecture with impact"
+      ],
+      "depends_on": [
+        "CO2-003"
+      ]
+    },
+    {
+      "id": "CO2-007",
+      "title": "Business software delivery",
+      "outcome": "Business software is delivered with these capabilities and total engineering effectiveness is measured.",
+      "capabilities": [
+        "Second project on the shared runner and renderer",
+        "Measured outcomes, preparation, integration and total effort against CO2-001A and CO2-002"
+      ],
+      "depends_on": [
+        "CO2-006"
       ]
     }
   ],

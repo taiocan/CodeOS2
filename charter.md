@@ -2,6 +2,8 @@
 
 ## 1. Mission
 
+Deliver independently verified software with substantially less engineering effort while maintaining human understanding, control and long-term maintainability.
+
 Build and demonstrate a minimal, high-performance AI software development framework inspired by FreeHand.
 
 Maximize correctly delivered product value per unit of human attention, elapsed time and total economic cost.
@@ -23,6 +25,12 @@ Do not recreate CodeOS or develop another comprehensive governance framework.
 - **Learning:** Continuously strengthen verification, improve knowledge and eliminate unnecessary complexity.
 
 These principles apply to the framework itself and every project developed using it.
+
+### Permanent objectives
+
+Three permanent objectives, defined with their essential capabilities in `spec/project.json`: **Understand** (persistent intent, standardized engineering transparency), **Deliver** (productive autonomous delivery), **Evolve** (atomic architecture, localized changes, decreasing maintenance effort). Understanding precedes delivery. They and their capabilities remain continuously visible in the dashboard and available to engineering agents. Upgrades are temporary and serve them. Preserve established Trust guarantees.
+
+**Cumulative Engineering Intelligence** is a strategic direction under Evolve, not active development: turn engineering experience into reusable, model-independent knowledge under the owner's control, so that it measurably improves future outcomes. Models and providers stay replaceable; proprietary experience, evaluation and learning stay under owner control.
 
 ## 3. Architecture
 
@@ -81,6 +89,8 @@ Observed failures → stronger verification → better knowledge → reduced com
 Convert escaped defects into reproducible regression protection. Retain useful engineering knowledge. Eliminate mechanisms whose costs exceed their demonstrated benefits.
 
 ### Contract-defined architecture
+
+Preserve the engineering chain: intent, contract, architecture and interfaces, implementation, independent evidence. Project, upgrade, task and session are views of authoritative information, not separate governance systems. Restore persistent intent from the protected specification whenever engineering context is reconstructed.
 
 Apply atomic architecture to CodeOS2 and every downstream project. Organize modules by responsibility. Define each significant module through its intent, contract, interface, implementation and verification. Use existing artifacts wherever sufficient. Commands request actions, queries return authoritative information and events convey established facts. Producers own authoritative meaning and consumers use those interfaces and published facts directly. Prefer direct interfaces unless events provide material value.
 
@@ -175,7 +185,7 @@ Use the three-layer reference architecture as the primary visual representation.
 
 ### Direction
 
-- Current project objectives and development elements.
+- Permanent objectives and their capabilities, current project objectives and development elements.
 - Intended outcomes and applicable acceptance conditions.
 - Constraints and unresolved human decisions.
 
@@ -265,59 +275,30 @@ Do not introduce mandatory lifecycle stages, DBA equivalents, custom policy engi
 
 Simplification is continuous engineering behavior, not a separate workflow stage, approval gate or documentation obligation.
 
+### Complexity containment
+
+- **Outcomes, not mechanisms.** Prescribe outcomes and guarantees; let engineering choose mechanisms.
+- **Subtractive review.** Before the owner approves a consequential proposal, an independent agent context challenges it concisely: necessity, alignment with the permanent objectives, materially simpler alternatives, removable scope and expected value. Prefer eliminating problems over introducing mechanisms to manage them. The review is advisory; the owner decides.
+- **Bounded investment.** Each framework improvement has a limited total investment, including its corrective work. When it is exhausted, stop or reduce scope; never compromise required guarantees. Stop expanding an upgrade once its outcome is achieved and its guarantees are established.
+- **One delivery at a time.** Do not make improvements to implementation mechanisms prerequisites for product value when a proven alternative exists. Defer infrastructure until a demonstrated operational need justifies it.
+
+These are applied through the existing specification, authorization, review and dashboard; no complexity-management subsystem, review artifact or gate.
+
 ### Minimum Sufficient Complexity
 
 A permanent, cross-cutting architectural requirement of CodeOS2 and of every engineering execution it performs:
 
 **Treat every additional mechanism as a liability until its contribution to required system properties or engineering economics is demonstrated.**
 
-- For a consequential architectural decision, keep concise evidence of the simpler alternative considered and why the additional complexity is justified, with the change it belongs to.
+- **Comparative engineering.** For a consequential decision, compare selectively, wherever it gives the most value at the least cost (specification, architecture, implementation or verification), an existing solution, the direct solution, radical simplification and an atomic alternative with locality of change. Judge them against the same required outcome, preserved guarantees and total lifecycle effort; select the simplest sufficient one rather than accumulate mechanisms. Do not routinely build multiple complete implementations. Keep concise evidence of the comparison with the change it belongs to.
 - State whether an architectural claim is a mechanically verified invariant, enforced by a check that fails when it is violated, or a qualitative judgment. Do not present a judgment as an invariant.
 - This requirement adds no governance subsystem, mandatory review artifact, compliance score or lifecycle gate.
 
-## 9. Pilot Scope
+## 9. Pilot
 
-Build the smallest working vertical slice of the reusable framework:
+The pilot (CO2-001) is accepted. Its scope, challenges and acceptance criteria remain in the protected history. Do not modify CodeOS or existing production projects.
 
-- One isolated pilot project.
-- One meaningful product increment.
-- One autonomous execution environment.
-- One independent acceptance boundary.
-- One integrated real-time dashboard.
-
-Demonstrate the complete development loop on actual software, including application of the universal Definition of Done to development elements and their integrated product outcome.
-
-Challenge the system with:
-
-- A deliberately defective implementation.
-- A development element that satisfies only some of its acceptance conditions.
-- An attempted modification or bypass of authoritative verification.
-- Evidence reused after candidate modification.
-- An interrupted execution followed by recovery.
-- Failed verification followed by repair or escalation.
-- Dashboard disconnection and reconnection without losing available execution history.
-
-Do not modify CodeOS or existing production projects.
-
-## 10. Pilot Acceptance Criteria
-
-The pilot is successful only when:
-
-- A meaningful software increment is delivered through the framework.
-- Its development elements and integrated outcome satisfy their applicable Definition of Done.
-- Seeded critical defects, premature completion claims and unauthorized acceptance attempts are rejected.
-- The dashboard accurately represents all three architectural layers and both feedback loops using actual execution data.
-- Dashboard accuracy, completeness and update latency are measured against source events.
-- Interruption, recovery and dashboard reconnection are demonstrated.
-- Development performance is measured without unnecessary manual bookkeeping.
-- Remaining limitations, risks and unverified guarantees are explicitly identified.
-- Every custom component is justified against simpler alternatives.
-
-Compare performance against a comparable CodeOS development task where reliable baseline evidence exists.
-
-Treat 10× verified delivery per human hour as the ambition, not an assumed result.
-
-## 11. Execution Mandate
+## 10. Execution Mandate
 
 Implement autonomously within the approved scope and resource budget.
 
@@ -325,7 +306,7 @@ Build reusable framework capabilities, not pilot-specific shortcuts.
 
 Choose the simplest suitable technologies. Reuse before building. Do not prescribe unnecessary intermediate stages.
 
-Prioritize a functioning dashboard, a universal Definition of Done and an executable end-to-end development loop over architectural completeness.
+Prioritize delivered product value over architectural completeness.
 
 Escalate only consequential ambiguities, authority conflicts, resource constraints or unresolved blockers.
 
