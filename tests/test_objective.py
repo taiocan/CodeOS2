@@ -100,7 +100,7 @@ class ObjectiveTest(unittest.TestCase):
                 allowed = "tests/test_added.py" if objective.omission else "value.py"
                 candidate = self.candidate(objective.base, allowed)
                 calls = []
-                def sandbox_run(box, runtime, mounts, workdir, env, command, log):
+                def sandbox_run(box, runtime, mounts, workdir, env, command, log, *, user=None):
                     calls.append((runtime, mounts, env, command))
                     return True
                 box_root = self.home / f"box-{objective.model}-{objective.seconds}"
