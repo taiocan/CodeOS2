@@ -214,7 +214,7 @@ function renderPilot(spec, visual, panel) {
   raw.append(payload);
   development.open = true;
   development.append(factsNode, layers, feedback, references, context, element("h3", "Execution timeline"), timeline, history, raw);
-  panel.append(element("h3", `Pilot view · ${upgrade.id}`), state, element("p", upgrade.outcome), capabilities, development);
+  panel.append(element("summary", `Pilot view · ${upgrade.id}`), connection, state, element("p", upgrade.outcome), capabilities, development);
   panel.dataset.searchable = [upgrade.id, upgrade.title, upgrade.outcome, ...upgrade.capabilities].join(" ").toLowerCase();
   panel.hidden = false;
 
@@ -306,58 +306,106 @@ function overLimit(record) {
 
 function evidence(label, {candidate, source}) {
   const value = element("span", label);
-  if (candidate) value.append(element("small", ` · ${candidate.slice(0, 12)} · ${source}`));
+  if (candidate) value.append(element("small", `${candidate.slice(0, 12)} · ${source}`));
   return value;
 }
 
 const entryKind = (entry, upgradeId) => entry.kind ??
   (!entry.registered ? "unregistered" : entry.id === upgradeId ? "upgrade" : "objective");
 
-function renderEntry(entry, kind, open) {
-  const section = element("section", undefined, "objective");
-  section.dataset.entry = entry.id;
-  const {verification, acceptance} = entry;
-  const kindLabel = {upgrade: "Upgrade-level", unregistered: "Unregistered"}[kind];
-  const registration = entry.registered ? "Registered" : "Not registered";
-  const acceptanceLabel = {none: "Not accepted", integrated: "Integrated", "working baseline": "Working baseline"};
-  section.append(element("h4", `${entry.id} · ${entry.title}`), facts([
-    ["Specification", kindLabel ? `${registration} · ${kindLabel}` : registration],
-    ["Development", entry.development],
-    ["Verification", evidence(verification.verdict === "none" ? "No trusted verdict" :
-      `Latest trusted verdict: ${verification.verdict}`, verification)],
-    ["Acceptance", evidence(acceptanceLabel[acceptance.state], acceptance)],
-  ]));
-  section.append(element("p", `Agent-reported: ${entry.agent?.activity ?? "Unavailable"}`, "muted"));
-  const details = expandable("Authorization records and verification evidence");
-  details.open = open;
-  const records = element("ul");
-  for (const [index, authorization] of entry.authorizations.entries()) {
-    const label = `Authorization ${index + 1}`;
-    records.append(element("li", `${label} · ${authorization.state} · ${authorization.journal}`));
-    const ledger = element("section", undefined, "ledger");
-    ledger.append(element("h5", label), facts([
-      ...resources(authorization), ["Spend limit", cost(authorization.limit_usd)],
-      ["Active time limit", elapsed(authorization.limit_seconds)],
-    ]));
-    if (["missing", "changed"].includes(authorization.history)) {
-      ledger.append(element("p", `Warning: authorization history ${authorization.history}.`));
-    }
-    if (authorization.state === "closed" && overLimit(authorization)) {
-      ledger.append(element("p", "Exceeded its authorized limits"));
-    }
-    section.append(ledger);
+function list(items) {
+  const node = element("ul");
+  for (const item of items) node.append(element("li", item));
+  return node;
+}
+
+function renderHighlights(data, {permanent, current, decisions}) {
+  const cards = (data.objectives ?? []).map(({title, statement, capabilities, direction}) => {
+    const card = element("section", undefined, "card");
+    card.append(element("h2", title), element("p", statement), list(capabilities));
+    if (direction != null) card.append(element("p", direction, "muted"));
+    return card;
+  });
+  permanent?.replaceChildren(...(cards.length ? cards : [element("p", "Permanent objectives unavailable")]));
+  const active = data.upgrades.flatMap(({objectives}) => objectives
+    .filter(entry => entry.authorizations.some(record => record.state === "open"))
+    .map(({id, title}) => element("p", `${id} · ${title}`)));
+  const outstanding = data.upgrades.flatMap(({attention}) => (attention ?? [])
+    .map(({entry, reason}) => element("p", `${entry} · ${reason}`, "attention")));
+  current?.replaceChildren(element("h2", "Current objective"),
+    ...(active.length ? active : [element("p", "No active objective", "muted")]));
+  decisions?.replaceChildren(element("h2", "Outstanding decisions"),
+    ...(outstanding.length ? outstanding : [element("p", "No outstanding decisions", "muted")]));
+}
+
+function renderContract(contract) {
+  if (!contract) return element("p", "Contract unavailable");
+  const section = element("div");
+  section.append(element("p", `Contract · ${contract.path}`));
+  for (const [key, title] of [["intent", "Intent"], ["scope", "Scope"], ["checks", "Checks"]]) {
+    if (!(key in contract)) continue;
+    const value = contract[key];
+    const items = (Array.isArray(value) ? value : [value])
+      .map(item => typeof item === "string" ? item : JSON.stringify(item));
+    section.append(element("strong", title), list(items));
   }
-  if (entry.authorizations.length) details.append(records);
-  else details.append(element("p", "No authorization records for this entry."));
-  // The overview carries evidence from other trusted verifiers as well as GitHub.
-  if (typeof verification.evidence === "string" && /^https?:\/\/[^\s]+$/i.test(verification.evidence)) {
-    details.append(link("Verification evidence", verification.evidence));
-  } else details.append(element("p", "No verification evidence link."));
-  section.append(details);
   return section;
 }
 
-export function startOverview(register, search, status, connection, warnings, pilot, read, requirements) {
+const tableHeaders = ["Specification", "Development", "Verification", "Acceptance", "Resources"];
+
+function renderEntry(entry, kind, open) {
+  const row = element("tr");
+  row.dataset.entry = entry.id;
+  const {verification, acceptance} = entry;
+  const kindLabel = {objective: "Objective", upgrade: "Upgrade-level", unregistered: "Unregistered"}[kind];
+  const registration = entry.registered ? "Registered" : "Not registered";
+  const acceptanceLabel = {none: "Not accepted", integrated: "Integrated", "working baseline": "Working baseline"};
+  const specification = element("th");
+  specification.setAttribute("scope", "row");
+  specification.append(element("strong", `${entry.id} · ${entry.title}`),
+    element("small", `${registration} · ${kindLabel}`));
+  const development = element("td", entry.development);
+  development.append(element("small", `Agent-reported: ${entry.agent?.activity ?? "Unavailable"}`));
+  const verified = element("td");
+  verified.append(evidence(verification.verdict === "none" ? "No trusted verdict" :
+    `Latest trusted verdict: ${verification.verdict}`, verification));
+  const accepted = element("td");
+  accepted.append(evidence(acceptanceLabel[acceptance.state], acceptance));
+
+  const ledger = element("td");
+  const details = expandable("Authorization records and verification evidence");
+  details.open = open;
+  // The overview exposes entry-level verification, not a verdict per authorization.
+  details.append(typeof verification.evidence === "string" && /^https?:\/\/[^\s]+$/i.test(verification.evidence)
+    ? link("Entry verification evidence", verification.evidence) : element("p", "No verification evidence link."));
+  for (const [index, authorization] of entry.authorizations.entries()) {
+    const label = `Authorization ${index + 1}`;
+    const record = element("div", undefined, "record");
+    if (entry.authorizations.length > 1) record.append(element("small", label));
+    const [[, spend], [, reserved], [, active]] = resources(authorization);
+    record.append(element("div", `Spend ${spend} · limit ${cost(authorization.limit_usd)}`),
+      element("div", `Reserved cost ${reserved}`),
+      element("div", `Active time ${active} · limit ${elapsed(authorization.limit_seconds)}`));
+    if (["missing", "changed"].includes(authorization.history)) {
+      record.append(element("div", `Warning: authorization history ${authorization.history}.`, "attention"));
+    }
+    if (authorization.state === "closed" && overLimit(authorization)) {
+      record.append(element("div", "Exceeded its authorized limits", "attention"));
+    }
+    ledger.append(record);
+    const disclosure = element("section", undefined, "record");
+    disclosure.append(element("p", `${label} · ${authorization.state} · ${authorization.journal}`),
+      renderContract(authorization.contract));
+    details.append(disclosure);
+  }
+  if (!entry.authorizations.length) ledger.append(element("small", "No authorization records"));
+  specification.append(details);
+  row.append(specification, development, verified, accepted, ledger);
+  return row;
+}
+
+export function startOverview(register, search, status, connection, warnings, pilot, read, requirements, highlights = {}) {
   const articles = new Map();
   let polling = false;
   const filter = () => {
@@ -375,10 +423,10 @@ export function startOverview(register, search, status, connection, warnings, pi
     polling = true;
     try {
       const data = await read("/overview");
+      renderHighlights(data, highlights);
       const ids = new Set(data.upgrades.map(({id}) => id));
       for (const [id, {article}] of articles) {
         if (!ids.has(id)) {
-          if (pilot.parentNode === article) register.before(pilot);
           article.remove();
           articles.delete(id);
         }
@@ -389,9 +437,23 @@ export function startOverview(register, search, status, connection, warnings, pi
         if (!articles.has(id)) {
           const article = element("article");
           const content = element("div");
-          const matrix = element("div");
+          const scroll = element("div", undefined, "table-scroll");
+          scroll.setAttribute("tabindex", "0");
+          scroll.setAttribute("aria-label", `${id} entries`);
+          const table = element("table");
+          const head = element("thead");
+          const headings = element("tr");
+          for (const label of tableHeaders) {
+            const cell = element("th", label);
+            cell.setAttribute("scope", "col");
+            headings.append(cell);
+          }
+          head.append(headings);
+          const matrix = element("tbody");
+          table.append(head, matrix);
+          scroll.append(table);
           const accounting = element("div");
-          article.append(content, matrix, accounting);
+          article.append(content, scroll, accounting);
           articles.set(id, {article, content, matrix, accounting});
         }
         const view = articles.get(id);
@@ -401,15 +463,16 @@ export function startOverview(register, search, status, connection, warnings, pi
         const integrated = named.filter(entry => entry.acceptance.state === "integrated").length;
         const baselines = named.filter(entry => entry.acceptance.state === "working baseline").length;
         content.replaceChildren(element("h3", `${id} · ${title}`),
-          element("p", `Specification: ${registered ? "Registered" : "Not registered"}`, "muted"));
-        if (upgrade.acceptance === "accepted") content.append(element("p", "Accepted"));
+          element("p", upgrade.acceptance === "accepted" ? "Accepted" :
+            `Specification: ${registered ? "Registered" : "Not registered"}`, "muted"));
+        if (upgrade.outcome != null) content.append(element("p", upgrade.outcome));
         content.append(element("p", `${integrated} of ${named.length} objectives integrated · ${baselines} with a working baseline`));
         for (const {entry, reason} of upgrade.attention ?? []) {
           content.append(element("p", `Attention: ${entry} · ${reason}`, "attention"));
         }
         // The overview refreshes while the owner is reading an entry's details.
         const open = new Set(Array.from(matrix.children)
-          .filter(row => row.children[row.children.length - 1].open).map(row => row.dataset.entry));
+          .filter(row => row.children[0].children[2].open).map(row => row.dataset.entry));
         matrix.replaceChildren(...objectives.map(entry => renderEntry(entry, entryKind(entry, id), open.has(entry.id))));
         const records = objectives.flatMap(entry => entry.authorizations);
         const spendPartial = records.some(record => !Number.isFinite(record.spent_usd));
@@ -421,7 +484,6 @@ export function startOverview(register, search, status, connection, warnings, pi
           {spendPartial, activePartial: !totals.active_complete})));
         if (article !== next) register.insertBefore(article, next);
         next = article.nextSibling;
-        if (id === pilot.dataset.upgrade && pilot.parentNode !== article) article.append(pilot);
       }
       warnings.replaceChildren(...data.warnings.map(warning => element("li", warning)));
       requirements?.replaceChildren(...(data.requirements ?? []).map(({heading, statement}) => {
@@ -440,13 +502,7 @@ export function startOverview(register, search, status, connection, warnings, pi
   };
   refresh();
   setInterval(refresh, 2000);
-  return () => {
-    const view = articles.get(pilot.dataset.upgrade);
-    if (view) {
-      if (pilot.parentNode !== view.article) view.article.append(pilot);
-      filter();
-    }
-  };
+  return filter;
 }
 
 if (typeof document !== "undefined") {
@@ -457,13 +513,15 @@ if (typeof document !== "undefined") {
   };
   const find = selector => document.querySelector(selector);
   const pilot = find("#pilot");
-  const attachPilot = startOverview(find("#upgrades"), find("#upgrade-search"), find("#upgrade-status"),
-    find("#overview-status"), find("#overview-warnings"), pilot, read, find("#requirements"));
+  const filterUpgrades = startOverview(find("#upgrades"), find("#upgrade-search"), find("#upgrade-status"),
+    find("#overview-status"), find("#overview-warnings"), pilot, read, find("#requirements"), {
+      permanent: find("#objectives"), current: find("#current"), decisions: find("#decisions"),
+    });
   Promise.all([read("/specification"), read("/visual-specification")])
     .then(([spec, visual]) => {
       pilot.dataset.upgrade = spec.pilot_upgrade;
       renderPilot(spec, visual, pilot);
-      attachPilot();
+      filterUpgrades();
     })
     .catch(() => find("#connection").textContent = "Protected specifications unavailable for the pilot view.");
 }

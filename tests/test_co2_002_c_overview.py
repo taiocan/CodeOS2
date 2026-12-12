@@ -1,0 +1,51 @@
+"""The dashboard projects permanent objectives and contracts without changing journals."""
+import json
+import unittest
+
+from codeos2 import dashboard
+import test_d_overview as fixture
+
+
+class DashboardProjectionTests(unittest.TestCase):
+    setUp = fixture.OverviewTests.setUp
+    spec = fixture.OverviewTests.spec
+    journal = fixture.OverviewTests.journal
+    add = fixture.OverviewTests.add
+    entries = fixture.OverviewTests.entries
+
+    def test_projects_protected_objectives_and_registered_outcomes(self):
+        self.assertEqual(dashboard.overview()["objectives"], [])
+        objectives = [{"id": "second", "title": "Second", "statement": "Statement", "capabilities": ["One"]},
+                      {"id": "first", "title": "First", "statement": "Statement", "capabilities": [],
+                       "direction": "Not active"}]
+        self.spec({**fixture.SPEC, "objectives": objectives})
+        self.journal("extra", (1, "direction", {"upgrade": "EXTRA", "authorization": "open"}))
+        overview = dashboard.overview()
+        self.assertEqual(overview["objectives"], objectives)
+        self.assertEqual({u["id"]: u["outcome"] for u in overview["upgrades"]},
+                         {"ZED-9": "o", "ABC-1": "o", "EXTRA": None})
+
+    def test_projects_only_contract_fields_from_matching_journal_paths(self):
+        event = (1, "direction", {"upgrade": "ZED-9", "objective": "ZED-9-Q", "authorization": "closed"})
+        self.journal("objectives/q/checkout/.codeos2", event)
+        self.journal("legacy", event)
+        (self.state / "legacy/contract.json").write_text('{"intent": "Ignore"}')
+        path = "objectives/q/contract.json"
+        contract = self.state / path
+
+        def projections():
+            return {record["journal"]: record.get("contract")
+                    for record in self.entries()["ZED-9-Q"]["authorizations"]}
+
+        missing = {"objectives/q/checkout/.codeos2/events.sqlite3": None, "legacy/events.sqlite3": None}
+        self.assertEqual(projections(), missing)
+        for content in (b"{", b"[]", b"null", b"\xff"):
+            with self.subTest(content=content):
+                contract.write_bytes(content)
+                self.assertEqual(projections(), missing)
+        fields = {"intent": "Deliver", "scope": {"include": ["src"]}, "checks": ["unit", "integration"]}
+        contract.write_text(json.dumps({**fields, "path": "ignored", "extra": "ignored"}))
+        self.assertEqual(projections(), {**missing, "objectives/q/checkout/.codeos2/events.sqlite3":
+                                        {"path": path, **fields}})
+        contract.write_text("{}")
+        self.assertEqual(projections()["objectives/q/checkout/.codeos2/events.sqlite3"], {"path": path})

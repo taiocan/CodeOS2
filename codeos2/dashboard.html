@@ -6,51 +6,59 @@
 <style>
 :root{color-scheme:dark;--page:#10161e;--panel:#19232e;--text:#e5edf5;--muted:#a9bacb;--accent:#92cfd2;--line:#354556}
 *{box-sizing:border-box}
-body{background:var(--page);color:var(--text);font:16px/1.5 system-ui,sans-serif;margin:0 auto;padding:clamp(1rem,4vw,3rem);max-width:76rem}
-header{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap}
-h1,h2,h3,h4,h5,p{margin:0 0 .65rem}
-h1{font-size:clamp(1.75rem,4vw,2.7rem)}
-a,#connection{color:var(--accent)}
-input{padding:.5rem .75rem;margin:.5rem;border:1px solid var(--line);border-radius:.35rem;background:var(--panel);color:var(--text);max-width:75%}
-article,.layer{background:var(--panel);border:1px solid var(--line);border-radius:.65rem;padding:1rem;margin-block:.7rem;overflow-wrap:anywhere}
-article h3{margin:0}
-.objective,#pilot{border-top:1px solid var(--line);padding-top:1rem;margin-block:1rem}
-.objective .summary{gap:.35rem .75rem;margin-block:.45rem}
-.objective .summary div{padding-top:.25rem}
-.ledger{margin:.5rem 0 .5rem 1rem}
-.attention{color:#ffce92;margin-bottom:.25rem}
-h5{font-size:1rem}
-#overview-warnings:empty{display:none}
-summary{cursor:pointer;color:var(--accent);padding-block:.35rem}
-.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.75rem;margin-block:1rem}
-.summary div{border-top:1px solid var(--line);padding-top:.5rem}
-dt,.muted,time{color:var(--muted)}
+body{background:var(--page);color:var(--text);font:16px/1.4 system-ui,sans-serif;margin:auto;padding:clamp(.75rem,2.5vw,2.5rem);max-width:100rem;overflow-wrap:anywhere}
+header,.toolbar{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem 1rem;flex-wrap:wrap}
+h1,h2,h3,h4,p,ul{margin:0 0 .4rem}
+h1{font-size:clamp(1.6rem,3vw,2.4rem)}
+h2{font-size:1.125rem}
+a,summary,#connection{color:var(--accent)}
+input{padding:.25rem .5rem;border:1px solid var(--line);border-radius:.35rem;background:var(--panel);color:var(--text);max-width:55vw}
+article,.card,.layer{background:var(--panel);border:1px solid var(--line);border-radius:.55rem;padding:.7rem .85rem}
+#objectives,#highlights,.layers{display:grid;gap:.55rem;margin-block:.5rem}
+#objectives,.layers{grid-template-columns:repeat(3,minmax(0,1fr))}
+#highlights{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:48rem){#objectives,#highlights,.layers{grid-template-columns:1fr}}
+.card p:last-child,.card ul:last-child{margin-bottom:0}
+#highlights section{padding:.35rem 0}
+article{margin-block:.55rem}
+.attention{color:#ffce92}
+#overview-warnings:empty,#overview-status:empty,#upgrade-status:empty,#connection:empty{display:none}
+summary{cursor:pointer;padding-block:.25rem}
+.table-scroll{overflow-x:auto;margin-block:.55rem}
+table{border-collapse:collapse;width:100%;min-width:55rem;font-size:.875rem;font-variant-numeric:tabular-nums}
+th,td{text-align:left;vertical-align:top;padding:.4rem .5rem;border-block-start:1px solid var(--line)}
+thead th{color:var(--muted)}
+tbody th{font-weight:normal;width:26%}
+td:last-child{width:25%}
+small{display:block;font-size:.8rem}
+small,dt,.muted,time{color:var(--muted)}
+.record + .record{margin-top:.35rem;padding-top:.35rem;border-top:1px solid var(--line)}
+.summary{display:flex;flex-wrap:wrap;gap:.4rem 1.2rem;margin:0;font-size:.875rem}
 dd{margin:0;font-variant-numeric:tabular-nums}
-.layers{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.65rem}
-.layer{margin:0;position:relative}
-.feedback{color:var(--muted);margin:1rem 0}
-@media(min-width:55rem){
-.layers{grid-template-columns:repeat(3,minmax(0,1fr));gap:1.55rem}
-.layer:not(:last-child)::after{content:"→";color:var(--accent);position:absolute;right:-1.3rem;top:50%;transform:translateY(-50%)}
-}
-ol,ul{padding-left:1.4rem}
-.timeline li,.capabilities li{margin-block:.45rem}
-pre{white-space:pre-wrap;overflow-wrap:anywhere}
+ol,ul{padding-left:1.25rem}
+pre{white-space:pre-wrap}
 </style>
-<header><h1>CodeOS2</h1><p id="connection" role="status">Connecting to journal</p></header>
+<header><h1>CodeOS2</h1><p><a href="/specification">Project specification</a></p></header>
+<section id="objectives" aria-label="Permanent objectives"><p>Permanent objectives unavailable</p></section>
 <main>
+<div id="highlights">
+<section id="current"><h2>Current objective</h2><p class="muted">No active objective</p></section>
+<section id="decisions"><h2>Outstanding decisions</h2><p class="muted">No outstanding decisions</p></section>
+</div>
+<div class="toolbar">
 <h2>Upgrades</h2>
 <label>Search upgrades <input id="upgrade-search" type="search"></label>
-<p><a href="/specification">Project specification</a></p>
+</div>
 <p id="upgrade-status" role="status">Loading overview</p>
 <p id="overview-status" role="status"></p>
 <ul id="overview-warnings" aria-label="Overview warnings"></ul>
-<section id="pilot" hidden></section>
 <div id="upgrades"></div>
-<section aria-labelledby="requirements-heading">
-<h2 id="requirements-heading">Architectural requirements</h2>
+<details id="pilot" hidden></details>
+<p id="connection" role="status"></p>
+<details>
+<summary>Architectural requirements</summary>
 <ul id="requirements"></ul>
-</section>
+</details>
 </main>
 <script type="module" src="/dashboard.mjs"></script>
 </html>

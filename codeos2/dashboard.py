@@ -276,6 +276,24 @@ def _requirements(documents):
     return requirements
 
 
+def _contract(root, journal):
+    prefix, matched, tail = journal.rpartition("/checkout/.codeos2/events.sqlite3")
+    if not matched or not prefix or tail:
+        return None
+    relative = f"{prefix}/contract.json"
+    path = root / relative
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"), parse_float=_event_float,
+                          parse_constant=_event_float)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if isinstance(data, dict):
+        return {"path": relative, **{key: data[key] for key in ("intent", "scope", "checks") if key in data}}
+    return None
+
+
 def overview():
     """Rebuild the register from protected specification and identified journals."""
     specification = json.loads(Path("spec/project.json").read_text(encoding="utf-8"))
@@ -307,9 +325,9 @@ def overview():
 
     upgrades, entries, events, authorizations, ledgers = {}, {}, {}, {}, {}
 
-    def add_upgrade(uid, title, registered, acceptance=None):
+    def add_upgrade(uid, title, registered, acceptance=None, outcome=None):
         upgrades[uid] = dict(id=uid, title=title, registered=registered, objectives=[],
-                             acceptance=acceptance, attention=[])
+                             acceptance=acceptance, attention=[], outcome=outcome)
 
     def add_entry(uid, eid, title, kind):
         entry = dict(id=eid, title=title, registered=kind != "unregistered", kind=kind)
@@ -320,7 +338,7 @@ def overview():
         uid = upgrade["id"]
         acceptance = upgrade.get("acceptance")
         status = acceptance.get("status") if isinstance(acceptance, dict) else None
-        add_upgrade(uid, upgrade.get("title"), True, status)
+        add_upgrade(uid, upgrade.get("title"), True, status, upgrade.get("outcome"))
         if upgrade.get("objectives"):
             for objective in upgrade["objectives"]:
                 add_entry(uid, objective["id"], objective.get("title"), "objective")
@@ -353,7 +371,11 @@ def overview():
     for key, entry in entries.items():
         records = authorizations.get(key, ())
         for journal in records:
-            journal["result"]["history"] = _history(journal, ledgers)
+            record = journal["result"]
+            record["history"] = _history(journal, ledgers)
+            contract = _contract(root, record["journal"])
+            if contract is not None:
+                record["contract"] = contract
         verification, acceptance, agent, incident = _entry_state(sorted(events.get(key, ()), key=lambda e: e[0]))
         development = min((j["development"] for j in records), key=development_order.index,
                           default="Under another authorization" if verification["verdict"] != "none" else "Not started")
@@ -382,7 +404,8 @@ def overview():
             complete=not warnings and all(r["history"] not in ("missing", "changed") for r in records),
         )
     return dict(warnings=sorted(warnings), upgrades=list(upgrades.values()),
-                requirements=_requirements(specification.get("direction", ())))
+                requirements=_requirements(specification.get("direction", ())),
+                objectives=specification.get("objectives", []))
 
 
 class Dashboard(BaseHTTPRequestHandler):
