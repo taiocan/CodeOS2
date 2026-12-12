@@ -56,7 +56,7 @@ class GuestActivity:
         self.observed = observed
         self.boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         self.guard = RLock()
-        self.timer = self.identity = self.interval = None
+        self.timer = self.identity = self.interval = self.startup = None
 
     def identify(self):
         try:
@@ -98,6 +98,12 @@ class GuestActivity:
             require(not db.execute("SELECT 1 FROM intervals WHERE operation_id GLOB 'codeos2-*' "
                                    "AND ended_at IS NULL LIMIT 1").fetchone(),
                     "Unreconciled legacy attempt interval")
+            startups = db.execute("SELECT observation_id, operation_id, started_at FROM intervals "
+                                  "WHERE operation_id GLOB 'qemu-start:*' AND ended_at IS NULL").fetchall()
+            recover = [row for row in startups if row[0] != self.startup]
+            for observation, operation, started in recover:
+                if operation != f"qemu-start:{self.boot}":
+                    reconcile_interval(observation + ":stop", operation, started, time.time())
             rows = db.execute("SELECT observation_id, operation_id, started_at FROM intervals "
                               "WHERE operation_id GLOB 'qemu:*' AND ended_at IS NULL").fetchall()
             require(len(rows) <= 1, "Multiple unreconciled QEMU intervals")
@@ -112,6 +118,11 @@ class GuestActivity:
             if self.identity is not None and self.identity != identity:
                 raise GuestUncertain("The original QEMU process is not the pidfile lock holder")
             self.identity = identity
+            for observation, operation, started in recover:
+                if operation == f"qemu-start:{self.boot}":
+                    # Confirm suspension before settling an interrupted startup.
+                    self.suspend()
+                    reconcile_interval(observation + ":stop", operation, started, time.time())
             try:
                 stopped = threads_stopped(int(identity.split(":")[2]))
             except FileNotFoundError:
@@ -125,6 +136,26 @@ class GuestActivity:
                     self.suspend()
                 else:
                     self.arm(seconds)
+
+    def start_guest(self, launch_guest):
+        """Charge the startup window before QEMU has a pidfile identity."""
+        started = time.time()
+        observation = uuid4().hex
+        operation = f"qemu-start:{self.boot}"
+        self.startup = observation
+        reconcile_interval(observation, operation, started, None)
+        try:
+            try:
+                launch_guest()
+            finally:
+                if self.pidfile.exists():
+                    self.observed = started
+                    self.discover()
+        finally:
+            self.startup = None
+            # A known QEMU process is now tracked by its own interval, or stopped.
+            if self.identity is not None or not self.pidfile.exists():
+                reconcile_interval(observation + ":stop", operation, started, time.time())
 
     def arm(self, seconds):
         if self.timer is None:
@@ -201,3 +232,29 @@ class GuestActivity:
                 finally:
                     os.close(fd)
             self.close()
+
+
+def launch(state, *, restricted, timeout=30):
+    """Use the same QEMU hardware and SSH endpoint for setup and restart."""
+    import subprocess
+
+    state = Path(state).resolve()
+    subprocess.run([
+        "qemu-system-x86_64", "-enable-kvm", "-m", "4096", "-smp", "2",
+        "-display", "none", "-daemonize", "-pidfile", str(state / "qemu.pid"),
+        "-drive", f"file={state / 'disk.qcow2'},if=virtio",
+        "-drive", f"file={state / 'seed.iso'},format=raw,media=cdrom,readonly=on",
+        "-nic", "user,model=virtio-net-pci,restrict=" + ("on" if restricted else "off")
+        + ",hostfwd=tcp:127.0.0.1:2226-:22",
+        "-serial", f"file:{state / 'console.log'}",
+    ], check=True, timeout=timeout)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("state")
+    parser.add_argument("restrict", choices=("on", "off"))
+    args = parser.parse_args()
+    launch(args.state, restricted=args.restrict == "on")

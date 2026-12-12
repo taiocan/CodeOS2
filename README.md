@@ -77,3 +77,88 @@ The external workflow must produce evidence bound to the exact candidate, baseli
 3. Inspect the existing run in the Actions UI as owner for an account or runner scheduling notice. Repository Actions and the workflow are enabled, and the workflow requests GitHub-hosted Ubuntu. Correct a restriction only if GitHub identifies one. If the run still shows no jobs or reason, ask GitHub Support to investigate the run ID. Require successful hosted execution and downloadable evidence before promotion.
 4. Identify the authorized maintainer SSH signer. In an owner-controlled protected GitHub Actions workflow outside candidate authority, pin the approved baseline, bootstrap checks and exact reviewed bootstrap candidate. Independently verify the candidate and required owner authorizations. Promote only that verified SHA with the dedicated App after validating its receipt and current baseline. Keep the bootstrap authorization and result linked to the hosted run.
 5. On the integrated baseline, verify the standing admission path and hosted acceptance prerequisites and approve the model and conservative pricing bound. Then authorize the isolated live pilot for that exact baseline.
+
+## Reusable framework objectives (CO2-002-B)
+
+Run the objective command from the trusted maintainer checkout. The mechanism
+uses protected `origin/main` as the baseline for candidate work. Keep the objective
+directory, independent checks, and any reference implementation on the owner host.
+Do not put reference code in the baseline or the candidate's reachable history.
+
+Create `contract.json` and `checks/` in an owner-held directory, typically under the
+repository's untracked `.codeos2/`. The location does not confer authority: candidate
+changes under `.codeos2/` or the objective directory are forbidden regardless of scope.
+For example, a test-only objective could declare:
+
+```json
+{
+  "mode": "framework",
+  "objective": "CO2-002-B",
+  "intent": "Add a regression test for objective verification",
+  "interface": "Keep the maintainer CLI unchanged",
+  "checks": ["Regression cases pass"],
+  "scope": ["tests/"],
+  "rounds": 1,
+  "guest_checks": {"omit": true, "justification": "Only regression tests are added"},
+  "authorization": {
+    "limit_usd": 2, "limit_seconds": 300,
+    "model": "gpt-5.4-mini-2026-03-17", "previous": "archives/prior/events.sqlite3"
+  }
+}
+```
+
+Put independent Python `test_*.py` and/or Node `*.mjs` tests in `checks/`.
+Guest checks run by default; omit them only with a justification and scope entries
+that are explicit files or `tests/`. A scope entry ending in `/` permits changes
+under that directory. Existing tests cannot be changed or removed.
+
+```sh
+objective=.codeos2/owner-objective
+python3 -B -m codeos2.objective pin "$objective"
+python3 -B -m codeos2.objective open "$objective"
+python3 -B -m codeos2.objective boot "$objective"
+python3 -B -m codeos2.objective clear "$objective"
+python3 -B -m codeos2.objective run "$objective"
+# After interruption, use the same authorization and checkpoint:
+python3 -B -m codeos2.objective run "$objective" --resume
+# To verify a candidate by hand, make its full commit available in Git first:
+python3 -B -m codeos2.objective verify "$objective" offline "$candidate"
+python3 -B -m codeos2.objective verify "$objective" guest "$candidate"
+python3 -B -m codeos2.objective close "$objective"
+```
+
+`pin` covers the contract, checks, and every file in the installed `codeos2`
+package running the command. An open authorization cannot be repinned, and its
+steps refuse to proceed if any of those files or the recorded manifest change.
+`open` fetches protected main and records the pin digest, caps, and totals from
+`authorization.previous`, relative to the maintainer checkout's `.codeos2/`.
+Keep each closed ledger unchanged. For a later authorization, preserve the closed
+`checkout/.codeos2/events.sqlite3` under the maintainer checkout's `.codeos2/`
+archive and reference that file in `previous`. The live objective dashboard reads
+the dedicated checkout's journal; use `CODEOS2_PORT` if another journal's dashboard
+already occupies the default port.
+
+Use the restricted guest and strict `codeos2-pilot` SSH alias described above,
+with the dedicated private key at `.codeos2/ubuntu/pilot-key`. `boot` leaves the
+reachable guest suspended; `clear` is for a dirty guest and writes a verified
+`guest-before.tar` before deleting the selected material. Neither operation renews
+any allowance. Use the same guest and checkout when resuming. `run` is the only
+step that needs `OPENAI_API_KEY`.
+
+Verification uses Docker with digest-pinned Python and Node images fixed in the
+protected code. Guest verification also needs host `socat`. Protected test
+definitions are read from the commit recorded at opening. Logs are under
+`evidence/<candidate SHA>/`; run feedback does not include independent check output.
+A valid guest omission records its justification without waking the guest.
+
+### Preparation measurement
+
+The first offline fixture (`tests/test_objective.py`) took **0.40 seconds** on a
+local fixture remote with synthesized inputs: 0.17 seconds to write the contract
+and one check and pin them, and 0.23 seconds to open. It uses two owner-authored
+files, one generated pin manifest, and **zero per-objective executable scripts**.
+CO2-002-A used owner-held copies of transition and verifier scripts in addition
+to the objective inputs; that script preparation is eliminated. Its host-held
+scripts and historical timing are not in this checkout, so this is an artifact
+comparison, not a measured wall-clock speedup over CO2-002-A. The fixture timing
+excludes authoring time, infrastructure setup, and live runner activity.

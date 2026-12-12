@@ -285,7 +285,8 @@ import os, sys
 allowed = {'.bash_history', '.bash_logout', '.bashrc', '.profile', '.cache', '.config', '.local', '.ssh'}
 if (set(os.listdir(os.environ['HOME'])) - allowed
         or any(p.stat(follow_symlinks=False).st_uid == os.getuid()
-               for p in os.scandir(os.environ.get('TMPDIR') or '/tmp'))
+               for directory in {'/tmp', '/var/tmp', os.environ.get('TMPDIR') or '/tmp'}
+               for p in os.scandir(directory))
         or os.path.lexists(sys.argv[1])):
     sys.exit('Framework objectives need a clean guest')
 """, args.guest_repo)
@@ -328,8 +329,8 @@ git diff --binary --no-ext-diff --no-textconv --no-renames "$2" HEAD --
     require(tree not in seen, "FreeHand returned a previously rejected tree")
     raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, candidate])
     changed = [os.fsdecode(name) for name in raw.split(b"\0") if name]
-    require(changed and all(any(name.startswith(scope) if scope.endswith("/") else name == scope
-                                for scope in scopes) for name in changed),
+    require(scopes is None or (changed and all(any(name.startswith(scope) if scope.endswith("/") else name == scope
+                                                  for scope in scopes) for name in changed)),
             "Candidate modifies paths outside authorized scope")
     return candidate, tree
 
@@ -350,13 +351,17 @@ def objective_id(project, contract):
 
 
 def framework_preflight(args, contract, checkpoint):
+    objective = getattr(args, "_objective", None)
     project = Path(args.project).resolve()
     base = git("rev-parse", "HEAD")
-    protected = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split()[0]
-    git("merge-base", "--is-ancestor", protected, base)
+    if objective:
+        require(base == objective.base, "Checkout HEAD is not the opened baseline")
+    else:
+        protected = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split()[0]
+        git("merge-base", "--is-ancestor", protected, base)
     require(git("status", "--porcelain") == "", "Start with a clean dedicated host checkout")
     require(all(isinstance(contract.get(key), str) and contract[key].strip()
-                for key in ("intent", "interface", "verifier"))
+                for key in (("intent", "interface") if objective else ("intent", "interface", "verifier")))
             and isinstance(contract.get("checks"), list) and contract["checks"]
             and all(isinstance(check, str) and check.strip() for check in contract["checks"]),
             "Invalid framework intent, interface, checks, or verifier")
@@ -366,15 +371,20 @@ def framework_preflight(args, contract, checkpoint):
         and not {".", "..", ""}.intersection(scope.rstrip("/").split("/")) for scope in scopes),
         "Invalid framework candidate scope")
     require(type(rounds) is int and rounds >= 0, "Framework rounds must be a nonnegative integer")
-    script = Path(contract["verifier"])
-    verifier = (project / script).resolve()
-    require(not script.is_absolute() and verifier.is_relative_to(project) and verifier.is_file(),
-            "Use a verifier script inside the framework objective directory")
+    if objective:
+        verifier = objective.verify_feedback
+        digest = objective.digest
+    else:
+        script = Path(contract["verifier"])
+        verifier = (project / script).resolve()
+        require(not script.is_absolute() and verifier.is_relative_to(project) and verifier.is_file(),
+                "Use a verifier script inside the framework objective directory")
+        digest = hashlib.sha256(verifier.read_bytes()).hexdigest()
     started, _ = ledger()
     require(snapshot()["expiry"] is None, "Framework objectives need a ledger without expiry")
     identity = {"mode": "framework", "project": str(project), "base": base, "vm": args.vm,
                 "guest_repo": args.guest_repo, "allowance": [CAP, SECONDS], "started": started,
-                "contract": contract, "verifier_digest": hashlib.sha256(verifier.read_bytes()).hexdigest()}
+                "contract": contract, "verifier_digest": digest}
     if args.resume:
         require(checkpoint and all(checkpoint.get(key) == value for key, value in identity.items()),
                 "Framework checkpoint, ledger, or allowance changed")
@@ -389,6 +399,7 @@ def framework_finished(checkpoint):
 
 def run_framework(args, path, contract, checkpoint, activity, prepare_model, close_admission, pause):
     identity, verifier = framework_preflight(args, contract, checkpoint)
+    objective = getattr(args, "_objective", None)
     project, base = Path(identity["project"]), identity["base"]
     scopes, rounds = contract["scope"], contract["rounds"]
     if args.resume:
@@ -407,7 +418,8 @@ def run_framework(args, path, contract, checkpoint, activity, prepare_model, clo
         seed_guest(args)
         session = {**identity, "attempt": 0, "round": 0, "seen": []}
         save_session(path, session)
-    record("direction", intent=contract["intent"], checks=", ".join(contract["checks"]), baseline=base)
+    if not objective:
+        record("direction", intent=contract["intent"], checks=", ".join(contract["checks"]), baseline=base)
     prompt = (f"Work in the supplied repository. Approved intent: {contract['intent']} "
               f"Interface: {contract['interface']} Change only these paths: {json.dumps(scopes)}. "
               "Commit your changes for independent verification.")
@@ -423,7 +435,7 @@ def run_framework(args, path, contract, checkpoint, activity, prepare_model, clo
                               remaining_time, None, framework=True)
                 close_admission()
             try:
-                candidate, tree = framework_candidate(args, project, base, scopes, session["seen"])
+                candidate, tree = framework_candidate(args, project, base, None if objective else scopes, session["seen"])
             except ValueError as error:
                 feedback = str(error)
             else:
@@ -434,13 +446,22 @@ def run_framework(args, path, contract, checkpoint, activity, prepare_model, clo
         pause()
         if pending:
             candidate = pending["candidate"]
-            feedback = verify_local(verifier, "offline", candidate, SECONDS)
+            def verify(mode, timeout):
+                return (verifier(mode, candidate, timeout) if objective
+                        else verify_local(verifier, mode, candidate, timeout))
+
+            feedback = verify("offline", SECONDS)
             if feedback is None:
-                activity.resume()
-                try:
-                    feedback = verify_local(verifier, "guest", candidate, remaining_time())
-                finally:
-                    activity.suspend()
+                if objective and objective.omission:
+                    feedback = verify("guest", SECONDS)
+                else:
+                    try:
+                        if objective:
+                            objective.load()
+                        activity.resume()
+                        feedback = verify("guest", remaining_time())
+                    finally:
+                        activity.suspend()
             if feedback is None:
                 git("update-ref", f"refs/heads/candidates/{candidate}", candidate)
                 record("trust", source="Host verifier", status="Locally verified", candidate=candidate)
@@ -477,7 +498,9 @@ def start(args):
         preflight_error = None
         contract, checkpoint = {}, None
         try:
-            contract = json.loads(contract_path.read_text()) if contract_path.is_file() else {}
+            objective = getattr(args, "_objective", None)
+            contract = (objective.contract if objective else
+                        json.loads(contract_path.read_text()) if contract_path.is_file() else {})
             require(isinstance(contract, dict), "Invalid objective contract")
             checkpoint = json.loads(path.read_text()) if path.is_file() else None
             require(checkpoint is None or isinstance(checkpoint, dict), "Invalid checkpoint")
@@ -546,7 +569,8 @@ def start(args):
                 return
             activity.resume()
             check_git_identity()
-            socket_path = (state / "relay.sock").resolve()
+            socket_dir = Path(model.enter_context(TemporaryDirectory(prefix="co2-", dir="/tmp"))) if objective else state
+            socket_path = (socket_dir / "relay.sock").resolve()
             socket_path.unlink(missing_ok=True)
             relay = relay_server(socket_path)
             model.callback(socket_path.unlink, missing_ok=True)

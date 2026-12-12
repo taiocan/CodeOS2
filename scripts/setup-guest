@@ -16,11 +16,7 @@ ssh_guest=(ssh -p 2226 -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes
            -o "UserKnownHostsFile=$state/known_hosts" pilot@127.0.0.1)
 
 boot() {
-    qemu-system-x86_64 -enable-kvm -m 4096 -smp 2 -display none -daemonize \
-        -pidfile "$state/qemu.pid" -drive "file=$state/disk.qcow2,if=virtio" \
-        -drive "file=$state/seed.iso,format=raw,media=cdrom,readonly=on" \
-        -nic "user,model=virtio-net-pci,restrict=$1,hostfwd=tcp:127.0.0.1:2226-:22" \
-        -serial "file:$state/console.log" 9>&-
+    python3 -B -m codeos2.vm "$state" "$1" 9>&-
 }
 
 if [[ ! -f $state/disk.qcow2 ]]; then
