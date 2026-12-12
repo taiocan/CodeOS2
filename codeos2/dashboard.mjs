@@ -293,9 +293,15 @@ const dollars = new Intl.NumberFormat("en-US", {
 });
 const cost = value => Number.isFinite(value) ? dollars.format(value) : "Unavailable";
 
-function resources({spent_usd, reserved_usd, active_seconds}, lowerBound = false) {
-  return [["Spend", cost(spent_usd)], ["Reserved cost", cost(reserved_usd)],
-    ["Active time", (lowerBound ? "at least " : "") + elapsed(active_seconds)]];
+function resources({spent_usd, reserved_usd, active_seconds}, {spendPartial, activePartial} = {}) {
+  return [["Spend", (spendPartial && Number.isFinite(spent_usd) ? "at least " : "") + cost(spent_usd)],
+    ["Reserved cost", cost(reserved_usd)],
+    ["Active time", (activePartial && Number.isFinite(active_seconds) ? "at least " : "") + elapsed(active_seconds)]];
+}
+
+function overLimit(record) {
+  return [[record.spent_usd, record.limit_usd], [record.active_seconds, record.limit_seconds]]
+    .some(([used, limit]) => Number.isFinite(used) && Number.isFinite(limit) && used > limit);
 }
 
 function evidence(label, {candidate, source}) {
@@ -304,33 +310,54 @@ function evidence(label, {candidate, source}) {
   return value;
 }
 
-function renderEntry(entry) {
+const entryKind = (entry, upgradeId) => entry.kind ??
+  (!entry.registered ? "unregistered" : entry.id === upgradeId ? "upgrade" : "objective");
+
+function renderEntry(entry, kind, open) {
   const section = element("section", undefined, "objective");
+  section.dataset.entry = entry.id;
   const {verification, acceptance} = entry;
+  const kindLabel = {upgrade: "Upgrade-level", unregistered: "Unregistered"}[kind];
+  const registration = entry.registered ? "Registered" : "Not registered";
   const acceptanceLabel = {none: "Not accepted", integrated: "Integrated", "working baseline": "Working baseline"};
   section.append(element("h4", `${entry.id} · ${entry.title}`), facts([
-    ["Specification", entry.registered ? "Registered" : "Not registered"],
+    ["Specification", kindLabel ? `${registration} · ${kindLabel}` : registration],
     ["Development", entry.development],
     ["Verification", evidence(verification.verdict === "none" ? "No trusted verdict" :
       `Latest trusted verdict: ${verification.verdict}`, verification)],
     ["Acceptance", evidence(acceptanceLabel[acceptance.state], acceptance)],
   ]));
-  if (entry.agent) section.append(element("p", `Agent-reported: ${entry.agent.activity}`, "muted"));
-  for (const authorization of entry.authorizations) {
+  section.append(element("p", `Agent-reported: ${entry.agent?.activity ?? "Unavailable"}`, "muted"));
+  const details = expandable("Authorization records and verification evidence");
+  details.open = open;
+  const records = element("ul");
+  for (const [index, authorization] of entry.authorizations.entries()) {
+    const label = `Authorization ${index + 1}`;
+    records.append(element("li", `${label} · ${authorization.state} · ${authorization.journal}`));
     const ledger = element("section", undefined, "ledger");
-    ledger.append(element("h5", `Authorization · ${authorization.state} · ${authorization.journal}`), facts([
+    ledger.append(element("h5", label), facts([
       ...resources(authorization), ["Spend limit", cost(authorization.limit_usd)],
       ["Active time limit", elapsed(authorization.limit_seconds)],
     ]));
     if (["missing", "changed"].includes(authorization.history)) {
       ledger.append(element("p", `Warning: authorization history ${authorization.history}.`));
     }
+    if (authorization.state === "closed" && overLimit(authorization)) {
+      ledger.append(element("p", "Exceeded its authorized limits"));
+    }
     section.append(ledger);
   }
+  if (entry.authorizations.length) details.append(records);
+  else details.append(element("p", "No authorization records for this entry."));
+  // The overview carries evidence from other trusted verifiers as well as GitHub.
+  if (typeof verification.evidence === "string" && /^https?:\/\/[^\s]+$/i.test(verification.evidence)) {
+    details.append(link("Verification evidence", verification.evidence));
+  } else details.append(element("p", "No verification evidence link."));
+  section.append(details);
   return section;
 }
 
-export function startOverview(register, search, status, connection, warnings, pilot, read) {
+export function startOverview(register, search, status, connection, warnings, pilot, read, requirements) {
   const articles = new Map();
   let polling = false;
   const filter = () => {
@@ -362,26 +389,47 @@ export function startOverview(register, search, status, connection, warnings, pi
         if (!articles.has(id)) {
           const article = element("article");
           const content = element("div");
-          article.append(content);
-          articles.set(id, {article, content});
+          const matrix = element("div");
+          const accounting = element("div");
+          article.append(content, matrix, accounting);
+          articles.set(id, {article, content, matrix, accounting});
         }
         const view = articles.get(id);
-        const {article, content} = view;
+        const {article, content, matrix, accounting} = view;
         view.searchable = [id, title, ...objectives.flatMap(entry => [entry.id, entry.title])].join(" ").toLowerCase();
-        const named = objectives.filter(entry => entry.registered && entry.id !== id);
+        const named = objectives.filter(entry => entryKind(entry, id) === "objective");
         const integrated = named.filter(entry => entry.acceptance.state === "integrated").length;
         const baselines = named.filter(entry => entry.acceptance.state === "working baseline").length;
         content.replaceChildren(element("h3", `${id} · ${title}`),
           element("p", `Specification: ${registered ? "Registered" : "Not registered"}`, "muted"));
-        if (named.length) content.append(element("p", `${integrated} of ${named.length} objectives integrated · ${baselines} with a working baseline`));
-        content.append(...objectives.map(renderEntry),
-          element("h4", `Cumulative totals${totals.complete ? "" : " · incomplete"}`),
-          facts(resources(totals, !totals.active_complete)));
+        if (upgrade.acceptance === "accepted") content.append(element("p", "Accepted"));
+        content.append(element("p", `${integrated} of ${named.length} objectives integrated · ${baselines} with a working baseline`));
+        for (const {entry, reason} of upgrade.attention ?? []) {
+          content.append(element("p", `Attention: ${entry} · ${reason}`, "attention"));
+        }
+        // The overview refreshes while the owner is reading an entry's details.
+        const open = new Set(Array.from(matrix.children)
+          .filter(row => row.children[row.children.length - 1].open).map(row => row.dataset.entry));
+        matrix.replaceChildren(...objectives.map(entry => renderEntry(entry, entryKind(entry, id), open.has(entry.id))));
+        const records = objectives.flatMap(entry => entry.authorizations);
+        const spendPartial = records.some(record => !Number.isFinite(record.spent_usd));
+        const spendKnown = !spendPartial || records.some(record => Number.isFinite(record.spent_usd));
+        const activeKnown = totals.active_complete || records.some(record => Number.isFinite(record.active_seconds));
+        accounting.replaceChildren(element("h4", `Cumulative totals${totals.complete ? "" : " · incomplete"}`),
+          facts(resources({...totals, spent_usd: spendKnown ? totals.spent_usd : null,
+            active_seconds: activeKnown ? totals.active_seconds : null},
+          {spendPartial, activePartial: !totals.active_complete})));
         if (article !== next) register.insertBefore(article, next);
         next = article.nextSibling;
         if (id === pilot.dataset.upgrade && pilot.parentNode !== article) article.append(pilot);
       }
       warnings.replaceChildren(...data.warnings.map(warning => element("li", warning)));
+      requirements?.replaceChildren(...(data.requirements ?? []).map(({heading, statement}) => {
+        const item = element("li");
+        item.append(element("strong", heading));
+        if (statement != null) item.append(element("p", statement));
+        return item;
+      }));
       filter();
       connection.textContent = "";
     } catch {
@@ -410,7 +458,7 @@ if (typeof document !== "undefined") {
   const find = selector => document.querySelector(selector);
   const pilot = find("#pilot");
   const attachPilot = startOverview(find("#upgrades"), find("#upgrade-search"), find("#upgrade-status"),
-    find("#overview-status"), find("#overview-warnings"), pilot, read);
+    find("#overview-status"), find("#overview-warnings"), pilot, read, find("#requirements"));
   Promise.all([read("/specification"), read("/visual-specification")])
     .then(([spec, visual]) => {
       pilot.dataset.upgrade = spec.pilot_upgrade;

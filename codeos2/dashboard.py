@@ -114,7 +114,7 @@ def _activity(rows, now):
 
 def _read_journal(path, relative, now, warn):
     events = []
-    authorization = None
+    authorization = previous = None
     reserved = 0
     started = spend = active = None
     open_interval = has_intervals = bad_event = False
@@ -131,8 +131,11 @@ def _read_journal(path, relative, now, warn):
                     continue
                 events.append((ts, layer, body))
                 if (layer == "direction" and body.get("authorization") in ("open", "closed")
-                        and _name(body.get("upgrade")) and (authorization is None or ts >= authorization[0])):
-                    authorization = ts, body
+                        and _name(body.get("upgrade"))):
+                    if authorization is None or ts >= authorization[0]:
+                        authorization = ts, body
+                    if "previous" in body and (previous is None or ts >= previous[0]):
+                        previous = ts, body["previous"]
             if authorization is not None:
                 budget = _ledger_rows(db, "budget", "started", "spend", one=True)
                 if budget:
@@ -155,10 +158,11 @@ def _read_journal(path, relative, now, warn):
     if not _name(entry[1]):
         entry = (entry[0], entry[0])
     result = dict(journal=relative, state=body["authorization"], limit_usd=body.get("limit_usd"),
-                  limit_seconds=body.get("limit_seconds"), spent_usd=(spend - reserved) / 1e6 if _number(spend) else 0,
+                  limit_seconds=body.get("limit_seconds"), spent_usd=(spend - reserved) / 1e6 if _number(spend) else None,
                   reserved_usd=reserved / 1e6, active_seconds=active, history=None)
-    return dict(entry=entry, ts=ts, title=body.get("title"), previous=body.get("previous"),
+    return dict(entry=entry, ts=ts, title=body.get("title"), previous=previous[1] if previous else None,
                 started=started if _number(started) else None, result=result, events=events,
+                live=open_interval and result["state"] == "open",
                 development=("Closed" if result["state"] == "closed" else
                              "Active" if open_interval else "Paused" if has_intervals else "Authorized"))
 
@@ -184,16 +188,22 @@ def _history(journal, ledgers):
 def _entry_state(events):
     verification = dict(verdict="none", candidate=None, source=None, evidence=None, ts=None)
     acceptance = dict(state="none", candidate=None, source=None, ts=None)
-    verdicts, acceptances = {}, []
+    verdicts, acceptances, incidents = {}, [], set()
     agent = None
     for ts, layer, body in events:
         source, candidate = body.get("source"), body.get("candidate")
         if source == "FreeHand" and body.get("activity") is not None:
             agent = dict(activity=body["activity"], ts=ts)
+        status = body.get("status")
+        if layer == "trust":
+            if status == "Authorization incident":
+                incidents.add(candidate if _name(candidate) else None)
+            elif source == "Owner" and status == "Reconciled" and _name(candidate):
+                incidents.discard(candidate)
         if (layer != "trust" or not _name(source) or source == "FreeHand" or not isinstance(candidate, str)
                 or not re.fullmatch(r"[0-9a-f]{40}", candidate)):
             continue
-        status, verdict = body.get("status"), body.get("verdict")
+        verdict = body.get("verdict")
         if verdict not in ("pass", "fail"):
             verdict = None
             if ((source == "Host verifier" and status == "Locally verified") or
@@ -212,7 +222,58 @@ def _entry_state(events):
         if verdicts.get(accepted["candidate"]) == "pass" and (
                 acceptance["state"] != "integrated" or accepted["state"] == "integrated"):
             acceptance = accepted
-    return verification, acceptance, agent
+    return verification, acceptance, agent, bool(incidents)
+
+
+def _attention(entry, accepted, incident):
+    reasons = set()
+    for record in entry["authorizations"]:
+        if record["history"] in ("missing", "changed"):
+            reasons.add(f"history {record['history']}")
+        if record["state"] == "open" and any(
+            _number(record[value]) and _number(record[limit]) and record[value] > record[limit]
+            for value, limit in (("spent_usd", "limit_usd"), ("active_seconds", "limit_seconds"))
+        ):
+            reasons.add("limit exceeded")
+    if incident:
+        reasons.add("authorization incident")
+    if not accepted:
+        verified = entry["verification"]
+        if (entry["kind"] == "objective" and verified["verdict"] == "pass"
+                and entry["acceptance"]["candidate"] != verified["candidate"]):
+            reasons.add("awaiting decision")
+    return [dict(entry=entry["id"], reason=reason) for reason in sorted(reasons)]
+
+
+def _requirements(documents):
+    requirements = []
+    for name in documents:
+        try:
+            lines = Path(name).read_text(encoding="utf-8").splitlines()
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            continue
+        section = fence = None
+        for line in lines:
+            if fence:
+                if re.fullmatch(r" {0,3}" + fence + fence[0] + r"*[ \t]*", line):
+                    fence = None
+                continue
+            opening = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+            if opening:
+                fence = opening[1]
+                continue
+            heading = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
+            if heading:
+                section = None
+                if len(heading[1]) in (2, 3):
+                    text = re.sub(r"(?:^|[ \t]+)#+$", "", (heading[2] or "").strip())
+                    section = dict(document=name, heading=text, statement=None)
+                    requirements.append(section)
+            elif section is not None and section["statement"] is None:
+                bold = re.fullmatch(r" {0,3}\*\*((?:(?!\*\*).)+)\*\*[ \t]*", line)
+                if bold and bold[1].strip():
+                    section["statement"] = bold[1]
+    return requirements
 
 
 def overview():
@@ -246,22 +307,25 @@ def overview():
 
     upgrades, entries, events, authorizations, ledgers = {}, {}, {}, {}, {}
 
-    def add_upgrade(uid, title, registered):
-        upgrades[uid] = dict(id=uid, title=title, registered=registered, objectives=[])
+    def add_upgrade(uid, title, registered, acceptance=None):
+        upgrades[uid] = dict(id=uid, title=title, registered=registered, objectives=[],
+                             acceptance=acceptance, attention=[])
 
-    def add_entry(uid, eid, title, registered):
-        entry = dict(id=eid, title=title, registered=registered)
+    def add_entry(uid, eid, title, kind):
+        entry = dict(id=eid, title=title, registered=kind != "unregistered", kind=kind)
         upgrades[uid]["objectives"].append(entry)
         entries[uid, eid] = entry
 
     for upgrade in specification["upgrades"]:
         uid = upgrade["id"]
-        add_upgrade(uid, upgrade.get("title"), True)
+        acceptance = upgrade.get("acceptance")
+        status = acceptance.get("status") if isinstance(acceptance, dict) else None
+        add_upgrade(uid, upgrade.get("title"), True, status)
         if upgrade.get("objectives"):
             for objective in upgrade["objectives"]:
-                add_entry(uid, objective["id"], objective.get("title"), True)
+                add_entry(uid, objective["id"], objective.get("title"), "objective")
         else:
-            add_entry(uid, uid, upgrade.get("title"), True)
+            add_entry(uid, uid, upgrade.get("title"), "upgrade")
 
     journals.sort(key=lambda j: (j["started"] if j["started"] is not None else j["ts"], j["result"]["journal"]))
     for journal in journals:
@@ -272,7 +336,8 @@ def overview():
         upgrade = upgrades[uid]
         upgrade["title"] = upgrade["title"] or title
         if (uid, eid) not in entries:
-            add_entry(uid, eid, upgrade["title"] if uid == eid else title, uid == eid and upgrade["registered"])
+            kind = "upgrade" if uid == eid and upgrade["registered"] else "unregistered"
+            add_entry(uid, eid, upgrade["title"] if uid == eid else title, kind)
         entries[uid, eid]["title"] = entries[uid, eid]["title"] or title
         authorizations.setdefault((uid, eid), []).append(journal)
         if journal["started"] is not None:
@@ -289,23 +354,35 @@ def overview():
         records = authorizations.get(key, ())
         for journal in records:
             journal["result"]["history"] = _history(journal, ledgers)
-        verification, acceptance, agent = _entry_state(sorted(events.get(key, ()), key=lambda e: e[0]))
+        verification, acceptance, agent, incident = _entry_state(sorted(events.get(key, ()), key=lambda e: e[0]))
         development = min((j["development"] for j in records), key=development_order.index,
                           default="Under another authorization" if verification["verdict"] != "none" else "Not started")
         entry["title"] = entry["title"] or entry["id"]
         entry.update(development=development, verification=verification, acceptance=acceptance, agent=agent,
                      authorizations=[j["result"] for j in records])
+        upgrade = upgrades[key[0]]
+        upgrade["attention"].extend(_attention(entry, upgrade["acceptance"] == "accepted", incident))
 
     for upgrade in upgrades.values():
         upgrade["title"] = upgrade["title"] or upgrade["id"]
-        records = [record for entry in upgrade["objectives"] for record in entry["authorizations"]]
+        records = []
+        for entry in upgrade["objectives"]:
+            for journal in authorizations.get((upgrade["id"], entry["id"]), ()):
+                record = journal["result"]
+                # Display the live clock at dashboard resolution. History and limit
+                # checks above still use the full-precision ledger snapshot.
+                if journal["live"]:
+                    record["active_seconds"] = math.floor(record["active_seconds"])
+                records.append(record)
         upgrade["totals"] = dict(
-            spent_usd=sum(r["spent_usd"] for r in records), reserved_usd=sum(r["reserved_usd"] for r in records),
+            spent_usd=sum(r["spent_usd"] for r in records if r["spent_usd"] is not None),
+            reserved_usd=sum(r["reserved_usd"] for r in records),
             active_seconds=sum(r["active_seconds"] or 0 for r in records),
             active_complete=all(r["active_seconds"] is not None for r in records),
             complete=not warnings and all(r["history"] not in ("missing", "changed") for r in records),
         )
-    return dict(warnings=sorted(warnings), upgrades=list(upgrades.values()))
+    return dict(warnings=sorted(warnings), upgrades=list(upgrades.values()),
+                requirements=_requirements(specification.get("direction", ())))
 
 
 class Dashboard(BaseHTTPRequestHandler):

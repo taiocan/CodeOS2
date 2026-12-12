@@ -15,7 +15,10 @@ input{padding:.5rem .75rem;margin:.5rem;border:1px solid var(--line);border-radi
 article,.layer{background:var(--panel);border:1px solid var(--line);border-radius:.65rem;padding:1rem;margin-block:.7rem;overflow-wrap:anywhere}
 article h3{margin:0}
 .objective,#pilot{border-top:1px solid var(--line);padding-top:1rem;margin-block:1rem}
-.ledger{margin-left:1rem}
+.objective .summary{gap:.35rem .75rem;margin-block:.45rem}
+.objective .summary div{padding-top:.25rem}
+.ledger{margin:.5rem 0 .5rem 1rem}
+.attention{color:#ffce92;margin-bottom:.25rem}
 h5{font-size:1rem}
 #overview-warnings:empty{display:none}
 summary{cursor:pointer;color:var(--accent);padding-block:.35rem}
@@ -44,6 +47,10 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere}
 <ul id="overview-warnings" aria-label="Overview warnings"></ul>
 <section id="pilot" hidden></section>
 <div id="upgrades"></div>
+<section aria-labelledby="requirements-heading">
+<h2 id="requirements-heading">Architectural requirements</h2>
+<ul id="requirements"></ul>
+</section>
 </main>
 <script type="module" src="/dashboard.mjs"></script>
 </html>
