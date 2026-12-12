@@ -175,6 +175,27 @@
           ],
           "constraints": "Preserve the read-only dashboard architecture and existing specification, development, verification and acceptance semantics. Reuse authoritative records and existing projection mechanisms. No persistent dashboard state, new lifecycle model, alert subsystem, AI-generated statuses or frontend framework. One bounded objective after CO2-001A acceptance on the permanent isolated engineering infrastructure; reuse existing dashboard fixtures.",
           "depends_on": []
+        },
+        {
+          "id": "CO2-002-B",
+          "title": "Reusable objective transitions",
+          "outcome": "Preparing a framework objective requires writing only its contract and its independent checks. Opening, starting, clearing, running, verifying and closing an authorization reuse one protected mechanism instead of a per-objective copy of transition and verifier scripts.",
+          "scope": [
+            "Authorization opening linked to the previous ledger's totals, guest boot and clearing, runner start and resume, and authorization closing, for any framework objective",
+            "Offline and guest verification whose baseline, permitted changes and guest applicability come from the objective's contract and the runner's baseline, with the objective's host-held checks",
+            "Retirement of the per-objective transition and verifier copies for future objectives; historical copies and their evidence stay unchanged"
+          ],
+          "acceptance_conditions": [
+            "A new framework objective is prepared with only a contract, its independent checks and their pins.",
+            "Authorization limits, charging of all guest activity before it runs, durable append-only ledgers and the closed-ledger history link behave as before.",
+            "Independent checks and the reference implementation stay host-held and inaccessible to FreeHand; the verifier used for a candidate comes from the protected baseline, never from the candidate.",
+            "No resource renewal, no new state, service, scheduler or orchestration layer; the solution is derived from the existing runner, scripts and verifier.",
+            "Preparation overhead is measured for the first objective prepared with the mechanism and compared with CO2-002-A."
+          ],
+          "constraints": "Derive the smallest sufficient solution from the existing runner capabilities, scripts/setup-guest and the CO2-002-A transition and verifier scripts. Preserve existing runner, accounting, isolation and protected verification semantics. One bounded objective on the permanent isolated engineering infrastructure.",
+          "depends_on": [
+            "CO2-002-A"
+          ]
         }
       ]
     },
