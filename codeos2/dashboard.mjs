@@ -304,9 +304,16 @@ function overLimit(record) {
     .some(([used, limit]) => Number.isFinite(used) && Number.isFinite(limit) && used > limit);
 }
 
-function evidence(label, {candidate, source}) {
+function evidence(label, {candidate, source}, repository) {
   const value = element("span", label);
-  if (candidate) value.append(element("small", `${candidate.slice(0, 12)} · ${source}`));
+  if (candidate) {
+    const short = candidate.slice(0, 12);
+    const detail = element("small");
+    if (repository && /^[0-9a-f]{40}$/.test(candidate)) {
+      detail.append(link(short, repository + "/commit/" + candidate), ` · ${source}`);
+    } else detail.textContent = `${short} · ${source}`;
+    value.append(detail);
+  }
   return value;
 }
 
@@ -317,6 +324,29 @@ function list(items) {
   const node = element("ul");
   for (const item of items) node.append(element("li", item));
   return node;
+}
+
+function relativeFile(path) {
+  // Browsers also normalize percent-encoded dot segments and strip tabs and newlines.
+  return path && !/[\\\t\r\n]/.test(path) && !/^(?:\/|[a-z][a-z\d+.-]*:)/i.test(path.trimStart()) &&
+    !/(?:^|\/)(?:\.|%2e){2}(?:[/?#]|$)/i.test(path.trimEnd());
+}
+
+function renderProductRequirements(target, requirements, repository) {
+  const summary = element("summary", "Product requirements");
+  if (!requirements.length) {
+    target.replaceChildren(summary, element("p", "No product requirements"));
+    return;
+  }
+  const items = element("ul");
+  for (const {id, statement, links = []} of requirements) {
+    const item = element("li", `${id} · ${statement}`);
+    for (const path of links) {
+      item.append(" · ", repository && relativeFile(path) ? link(path, repository + "/blob/main/" + path) : path);
+    }
+    items.append(item);
+  }
+  target.replaceChildren(summary, items);
 }
 
 function remaining(records) {
@@ -374,7 +404,7 @@ function renderContract(contract) {
 
 const tableHeaders = ["Specification", "Development", "Verification", "Acceptance", "Resources"];
 
-function renderEntry(entry, kind, open) {
+function renderEntry(entry, kind, open, repository) {
   const row = element("tr");
   row.dataset.entry = entry.id;
   const {verification, acceptance} = entry;
@@ -389,9 +419,9 @@ function renderEntry(entry, kind, open) {
   development.append(element("small", `Agent-reported: ${entry.agent?.activity ?? "Unavailable"}`));
   const verified = element("td");
   verified.append(evidence(verification.verdict === "none" ? "No trusted verdict" :
-    `Latest trusted verdict: ${verification.verdict}`, verification));
+    `Latest trusted verdict: ${verification.verdict}`, verification, repository));
   const accepted = element("td");
-  accepted.append(evidence(acceptanceLabel[acceptance.state], acceptance));
+  accepted.append(evidence(acceptanceLabel[acceptance.state], acceptance, repository));
 
   const ledger = element("td");
   const details = expandable("Authorization records and verification evidence");
@@ -448,7 +478,11 @@ export function startOverview(register, search, status, connection, warnings, pi
     polling = true;
     try {
       const data = await read("/overview");
+      const repository = repoLink(data.repository) ? data.repository : null;
       renderHighlights(data, highlights);
+      if (highlights.productRequirements) {
+        renderProductRequirements(highlights.productRequirements, data.product_requirements ?? [], repository);
+      }
       const ids = new Set(data.upgrades.map(({id}) => id));
       for (const [id, {article}] of articles) {
         if (!ids.has(id)) {
@@ -502,7 +536,7 @@ export function startOverview(register, search, status, connection, warnings, pi
         // The overview refreshes while the owner is reading an entry's details.
         const open = new Set(Array.from(matrix.children)
           .filter(row => row.children[0].children[2].open).map(row => row.dataset.entry));
-        matrix.replaceChildren(...objectives.map(entry => renderEntry(entry, entryKind(entry, id), open.has(entry.id))));
+        matrix.replaceChildren(...objectives.map(entry => renderEntry(entry, entryKind(entry, id), open.has(entry.id), repository)));
         const spendPartial = records.some(record => !Number.isFinite(record.spent_usd));
         const spendKnown = !spendPartial || records.some(record => Number.isFinite(record.spent_usd));
         const activeKnown = totals.active_complete || records.some(record => Number.isFinite(record.active_seconds));
@@ -548,6 +582,7 @@ if (typeof document !== "undefined") {
   const filterUpgrades = startOverview(find("#upgrades"), find("#upgrade-search"), find("#upgrade-status"),
     find("#overview-status"), find("#overview-warnings"), pilot, read, find("#requirements"), {
       foundation: find("#foundation"), permanent: find("#objectives"), current: find("#current"), decisions: find("#decisions"),
+      productRequirements: find("#product-requirements"),
     });
   Promise.all([read("/specification"), read("/visual-specification")])
     .then(([spec, visual]) => {

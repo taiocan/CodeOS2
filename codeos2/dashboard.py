@@ -408,6 +408,8 @@ def overview():
         )
     return dict(warnings=sorted(warnings), upgrades=list(upgrades.values()),
                 requirements=_requirements(specification.get("direction", ())),
+                product_requirements=specification.get("product_requirements", []),
+                repository=specification.get("repository"),
                 objectives=specification.get("objectives", []),
                 mission=specification.get("mission"), principles=specification.get("principles", []))
 
