@@ -5,14 +5,16 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import shutil
 import sqlite3
+from stat import S_IMODE
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import codeos2
 from codeos2.objective import Objective
+from codeos2.objective.guest import ssh
 from codeos2.objective.verify import Sandbox, offline, verify
 
 
@@ -148,6 +150,94 @@ class ObjectiveTest(unittest.TestCase):
                 closed = Objective(self.root, path).load(active=False).authorization
                 self.assertEqual(closed, {**objective.authorization, "authorization": "closed"})
                 self.assertEqual(objective.db.stat().st_mode & 0o777, 0o400)
+
+    def test_verify_feedback_keeps_relay_key_out_of_helpers(self):
+        path = self.prepare("hardening", "B", ["value.py"], (1, 60))
+        # Use modes that differ from a plain content copy under the usual umask.
+        check_modes = {"helpers/run": 0o751, "owner.mjs": 0o444}
+        (path / "checks/helpers").mkdir()
+        for name, mode in check_modes.items():
+            check = path / "checks" / name
+            check.touch()
+            check.chmod(mode)
+        self.cli("pin", path)
+        self.cli("open", path)
+        objective = Objective(self.root, path)
+        candidate = self.candidate(self.git("rev-parse", "main"), "value.py")
+        objective.key.parent.mkdir()
+        objective.key.write_text("test key")
+        objective.guest.mkdir()
+        (objective.guest / "known_hosts").touch()
+
+        real_popen, real_run = subprocess.Popen, subprocess.run
+        containers, removed, helpers = [], [], set()
+
+        def check_env(kwargs):
+            # Missing env would inherit the runner's key.
+            self.assertNotIn("OPENAI_API_KEY", kwargs["env"])
+            self.assertEqual(kwargs["env"]["OBJECTIVE_TEST_MARKER"], "preserved")
+            self.assertEqual(os.environ["OPENAI_API_KEY"], "relay-fixture")
+
+        def popen(args, **kwargs):
+            check_env(kwargs)
+            helpers.add(args[0])
+            if args[0] == "socat":
+                Path(args[1].split(":", 1)[1].split(",", 1)[0]).touch()
+                return Mock(poll=Mock(return_value=0))
+            return real_popen(args, **kwargs)
+
+        def run(args, **kwargs):
+            if args[0] != "docker":
+                return real_run(args, **kwargs)
+            check_env(kwargs)
+            if args[1] == "run":
+                self.assertFalse(any("OPENAI_API_KEY" in arg for arg in args))
+                cid = f"fixture-{len(containers)}"
+                Path(args[args.index("--cidfile") + 1]).write_text(cid)
+                containers.append(args)
+                for arg in args:
+                    if arg.endswith(":/checks:ro"):
+                        mounted = Path(arg.removesuffix(":/checks:ro"))
+                        for name, mode in check_modes.items():
+                            self.assertEqual(S_IMODE((mounted / name).stat().st_mode), mode)
+                    if arg.endswith(":/ssh:ro"):
+                        mounted = Path(arg.removesuffix(":/ssh:ro"))
+                        self.assertEqual(S_IMODE((mounted / "key").stat().st_mode), 0o400)
+            else:
+                self.assertEqual(args[1:3], ["rm", "-f"])
+                removed.append(args[-1])
+            return subprocess.CompletedProcess(args, 0)
+
+        with (
+            patch.dict(os.environ, {"OPENAI_API_KEY": "relay-fixture", "OBJECTIVE_TEST_MARKER": "preserved"}),
+            patch.object(subprocess, "Popen", side_effect=popen),
+            patch.object(subprocess, "run", side_effect=run),
+            patch("codeos2.objective.verify.os.getuid", return_value=1234),
+            patch("codeos2.objective.verify.os.getgid", return_value=2345),
+        ):
+            self.assertIsNone(objective.verify_feedback("offline", candidate, 30))
+            self.assertEqual(len(containers), 3)  # Candidate and baseline Python, owner Node.
+            self.assertTrue(any(any(arg.endswith(":/checks:ro") for arg in cmd) for cmd in containers))
+            self.assertIsNone(objective.verify_feedback("guest", candidate, 30))
+            self.assertEqual(objective.runner_environment()["OPENAI_API_KEY"], "relay-fixture")
+            self.assertEqual(os.environ["OPENAI_API_KEY"], "relay-fixture")
+
+        self.assertEqual(helpers, {"git", "socat"})
+        self.assertEqual([cmd[cmd.index("--user") + 1] for cmd in containers],
+                         ["65534:65534"] * 3 + ["1234:2345"])
+        self.assertEqual(removed, [f"fixture-{i}" for i in range(4)])
+
+    def test_objective_ssh_helper_does_not_inherit_relay_key(self):
+        objective = Objective(self.root, self.home / "owner")
+        with (
+            patch.dict(os.environ, {"OPENAI_API_KEY": "relay-fixture", "OBJECTIVE_TEST_MARKER": "preserved"}),
+            patch("codeos2.objective.guest.remaining_time", return_value=30),
+            patch("codeos2.objective.guest.subprocess.run") as run,
+        ):
+            ssh(objective, "true")
+            self.assertNotIn("OPENAI_API_KEY", run.call_args.kwargs["env"])
+            self.assertEqual(run.call_args.kwargs["env"]["OBJECTIVE_TEST_MARKER"], "preserved")
+            self.assertEqual(os.environ["OPENAI_API_KEY"], "relay-fixture")
 
     def test_authorization_pins_the_installed_package(self):
         installed = self.home / "installed"

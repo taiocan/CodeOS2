@@ -10,7 +10,7 @@ import time
 from ..accept import require
 from ..runner import remaining_time
 from ..vm import GuestActivity, GuestUncertain, launch
-from . import directory
+from . import directory, helper_environment
 
 
 def ssh(objective, *args, **kwargs):
@@ -19,7 +19,8 @@ def ssh(objective, *args, **kwargs):
                            "-oStrictHostKeyChecking=yes", "-oGlobalKnownHostsFile=/dev/null",
                            "-oUserKnownHostsFile=" + str(objective.guest / "known_hosts"),
                            "-oConnectTimeout=3", "pilot@127.0.0.1", shlex.join(args)],
-                          check=True, timeout=min(remaining_time(), kwargs.pop("timeout", 120)), **kwargs)
+                          check=True, timeout=min(remaining_time(), kwargs.pop("timeout", 120)),
+                          env=helper_environment(kwargs.pop("env", None)), **kwargs)
 
 
 @contextmanager

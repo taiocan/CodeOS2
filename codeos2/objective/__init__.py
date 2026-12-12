@@ -20,6 +20,12 @@ VM = "codeos2-pilot"
 TRUSTED_PACKAGE = Path(package_file).parent.resolve()
 
 
+def helper_environment(env=None):
+    """Keep the relay credential out of child processes without changing the runner."""
+    return {key: value for key, value in (os.environ if env is None else env).items()
+            if key != "OPENAI_API_KEY"}
+
+
 @contextmanager
 def exclusive(path):
     fd = os.open(path, os.O_RDONLY)
@@ -108,7 +114,7 @@ class Objective:
         self.key = self.root / ".codeos2/ubuntu/pilot-key"
 
     def git(self, *args, checkout=False):
-        return call("git", "-C", str(self.checkout if checkout else self.root), *args)
+        return call("git", "-C", str(self.checkout if checkout else self.root), *args, env=helper_environment())
 
     def inputs(self):
         require(self.checks.is_dir() and not self.checks.is_symlink(), "Expected a checks directory")

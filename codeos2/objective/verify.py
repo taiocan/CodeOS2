@@ -9,13 +9,14 @@ import time
 
 from ..accept import FRAMEWORK_RUNTIME, require, sha
 from ..runner import stop_process
+from . import helper_environment
 
 NODE_RUNTIME = "node@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31"
 
 
 def tree(objective, commit, *paths):
     raw = subprocess.check_output(["git", "-C", str(objective.checkout), "ls-tree", "-rz", commit,
-                                   "--", *paths], timeout=30)
+                                   "--", *paths], timeout=30, env=helper_environment())
     for line in raw.split(b"\0"):
         if line:
             header, name = line.split(b"\t", 1)
@@ -35,7 +36,7 @@ def export(objective, commit, target, *paths):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as output:
             subprocess.run(["git", "-C", str(objective.root), "cat-file", "blob", oid],
-                           stdout=output, timeout=30, check=True)
+                           stdout=output, timeout=30, check=True, env=helper_environment())
         path.chmod(int(mode[-3:], 8))
 
 
@@ -66,18 +67,18 @@ class Sandbox:
     def __init__(self, root, timeout):
         self.root, self.deadline = root, time.monotonic() + timeout
 
-    def run(self, runtime, mounts, workdir, env, command, log):
+    def run(self, runtime, mounts, workdir, env, command, log, *, user=None):
         cid = self.root / "cid"
         cid.unlink(missing_ok=True)
         require(os.getuid() != 0, "Run verification as a non-root maintainer")
         arguments = ["docker", "run", "--rm", "--cidfile", str(cid), "--network=none", "--cap-drop=ALL",
                      "--security-opt=no-new-privileges", "--read-only", "--memory=256m", "--pids-limit=128",
-                     "--cpus=1", "--user", f"{os.getuid()}:{os.getgid()}",
+                     "--cpus=1", "--user", user if user is not None else f"{os.getuid()}:{os.getgid()}",
                      "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m,mode=1777", "-w", workdir,
                      "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1"]
         for path, target in mounts:
             arguments += ["-v", f"{path}:{target}:ro"]
-        for key, value in env.items():
+        for key, value in helper_environment(env).items():
             arguments += ["-e", f"{key}={value}"]
         try:
             with log.open("wb") as output:
@@ -85,11 +86,12 @@ class Sandbox:
                 if left <= 0:
                     raise TimeoutError("Verification deadline exhausted")
                 result = subprocess.run([*arguments, runtime, *command], timeout=left, stdout=output,
-                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=helper_environment())
             return result.returncode == 0
         finally:
             if cid.is_file():
-                subprocess.run(["docker", "rm", "-f", cid.read_text().strip()], capture_output=True, timeout=10)
+                subprocess.run(["docker", "rm", "-f", cid.read_text().strip()], capture_output=True, timeout=10,
+                               env=helper_environment())
 
 
 PYTHON = ["python", "-B", "-m", "unittest", "discover", "-v", "-s"]
@@ -103,13 +105,14 @@ def offline(objective, candidate, box, evidence):
     for file in objective.inputs()[1:]:
         target = checks / file.relative_to(objective.checks)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(file, target)
+        shutil.copy(file, target)
     mounts = [(baseline, "/baseline"), (proposed, "/candidate")]
     failures = []
 
     def suite(label, runtime, workdir, env, command):
         log = evidence / f"{label}.log"
-        if not box.run(runtime, mounts + ([(checks, "/checks")] if label.startswith("objective-") else []), workdir, env, command, log):
+        suite_mounts = mounts + ([(checks, "/checks")] if label.startswith("objective-") else [])
+        if not box.run(runtime, suite_mounts, workdir, env, command, log, user="65534:65534"):
             with log.open("rb") as stream:
                 stream.seek(max(0, log.stat().st_size - 2800))
                 failures.append(f"{label} failed (see {log.name})" if label.startswith("objective-")
@@ -171,7 +174,8 @@ def forwarded(objective, root):
 """)
     sock = ssh / "forward.sock"
     # Mount only this directory, not the host SSH config, agent, or network.
-    process = subprocess.Popen(["socat", f"UNIX-LISTEN:{sock},fork,mode=0600", "TCP4:127.0.0.1:2226"])
+    process = subprocess.Popen(["socat", f"UNIX-LISTEN:{sock},fork,mode=0600", "TCP4:127.0.0.1:2226"],
+                               env=helper_environment())
     try:
         for _ in range(100):
             if sock.exists():

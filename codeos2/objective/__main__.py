@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from ..accept import call, require, sha
 from ..runner import interrupted, start
-from . import Objective, TRUSTED_PACKAGE, VM, directory, exclusive
+from . import Objective, TRUSTED_PACKAGE, VM, directory, exclusive, helper_environment
 from .guest import awake, boot, clear
 from .verify import verify
 
@@ -61,7 +61,7 @@ def main():
             command.add_argument("candidate", metavar="CANDIDATE")
     args = parser.parse_args()
     root = Path.cwd()
-    require(Path(call("git", "rev-parse", "--show-toplevel")).resolve() == root,
+    require(Path(call("git", "rev-parse", "--show-toplevel", env=helper_environment())).resolve() == root,
             "Invoke the objective mechanism from the repository root")
     objective = Objective(root, args.directory)
     with exclusive(objective.path) as lock:
@@ -79,7 +79,7 @@ def main():
         trusted = TRUSTED_PACKAGE.parent
         env = objective.runner_environment()
         if args.step != "run":
-            env.pop("OPENAI_API_KEY", None)
+            env = helper_environment(env)
         code = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
                 "from codeos2.objective.__main__ import entry, worker; "
                 "sys.exit(entry(worker, *sys.argv[1:]))")
