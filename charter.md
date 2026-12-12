@@ -155,6 +155,18 @@ Failed, missing or outdated mandatory evidence prevents acceptance.
 
 Bound unsuccessful repair attempts by resource budgets. Escalate unresolved blockers without declaring success.
 
+### Human Visual Acceptance
+
+**A consequential user-facing visual change is accepted only by explicit human visual approval of the exact verified candidate.**
+
+- Establish the intended user experience and its observable acceptance conditions before implementation.
+- Implement and verify with actual browser rendering. Render candidates inside the verification boundary.
+- Present before and after screenshots under equivalent rendering conditions, and the rendered candidate for direct inspection where practical.
+- Record the approval through the existing acceptance mechanism, bound to the exact candidate. A later change that materially affects the approved presentation invalidates it.
+- Automated checks, screenshot comparisons and AI visual assessments support the human decision but do not replace it.
+
+Layout measurements are acceptance conditions of the specific interface, not universal requirements.
+
 ## 6. Integrated Real-Time Dashboard
 
 The dashboard is a primary framework capability available to every project developed with it. Implement observability from the first pilot execution.
