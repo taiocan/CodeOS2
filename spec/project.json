@@ -346,6 +346,52 @@
           "depends_on": [
             "CO2-002-C"
           ]
+        },
+        {
+          "id": "CO2-003-B",
+          "title": "Reservation cancellation",
+          "outcome": "A created reservation can be cancelled: its quantity returns to stock exactly once, repeated and concurrent cancellations return the same result, and the cancellation persists across a restart.",
+          "scope": [
+            "DELETE /reservations/{id} in projects/reservations/product/"
+          ],
+          "acceptance_conditions": [
+            "The staged cancellation check and all approved checks pass in protected product verification.",
+            "The exact verified candidate is promoted to main."
+          ],
+          "constraints": "One authoritative reservation state; existing guarantees and the GET body of active reservations unchanged. Left out: partial cancellation, listing, authentication, restocking, expiry. $2 model expenditure, 1,200 s active execution, 90 minutes total engineering, one repair round for implementation defects only, no renewal.",
+          "contrasting": [
+            "Product before the change (no DELETE): the cancellation check fails at the first cancellation.",
+            "Release without a transaction: fails on stock after 8 concurrent cancellations.",
+            "Cancellation kept only in memory: fails after a restart (200 instead of 410).",
+            "Throwaway reference, never shown to the agent: all checks pass, cancellation 3 of 3."
+          ],
+          "contract": "projects/reservations/contract.json",
+          "depends_on": [
+            "CO2-003-A"
+          ]
+        },
+        {
+          "id": "CO2-003-C",
+          "title": "EDC coherence",
+          "outcome": "Every framework and product objective shows its approved meaning and verification evidence in its own register row, and a verified candidate integrated as a signed commit with identical content shows as integrated.",
+          "scope": [
+            "Registered outcome, scope, success conditions, preserved guarantees, contrasting outcomes and contract at the top of each row's evidence details",
+            "Approved contract linked at the integrated commit",
+            "Integration recognised by an identical tree on protected main's first-parent history"
+          ],
+          "acceptance_conditions": [
+            "Independent overview and page checks pass with all protected checks.",
+            "A tree only on a side branch, a failed verdict or an agent report never counts as integrated.",
+            "Actual browser screenshots are reviewed and accepted by the owner."
+          ],
+          "constraints": "Read-only dashboard; frozen structure; no new state, served paths, write paths, dependencies or status assigned by hand; existing Trust semantics unchanged. $2 model expenditure, 900 s active execution, 60 minutes total engineering, one repair round for implementation defects only, no renewal.",
+          "contrasting": [
+            "Main before the change: the new checks fail on missing meaning, contract link and identical-tree integration; the negative examples pass.",
+            "Same tree only on a side branch, a failed verdict and an agent report stay not accepted."
+          ],
+          "depends_on": [
+            "CO2-003-A"
+          ]
         }
       ]
     },
