@@ -207,7 +207,6 @@
    ]
   },
   "codeos2.verification": {
-   "status": "planned (CO2-015-A)",
    "responsibility": "The one authority for recording independent verification results of exact revisions, bound to candidate, baseline, checks, environment and evidence; append-only, with inconclusive results and authorized corrections.",
    "owns": [
     "verification result events in the journal"
