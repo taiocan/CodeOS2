@@ -3,7 +3,7 @@ from contextlib import closing
 import os
 import time
 
-from .dashboard import connect
+from .journal import connect
 
 CAP = int(os.environ.get("CODEOS2_BUDGET_CAP", "25000000"))
 SECONDS = int(os.environ.get("CODEOS2_ACTIVE_SECONDS", "7200"))

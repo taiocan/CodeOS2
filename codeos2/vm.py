@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from .accept import require
 from .budget import reconcile_interval, snapshot
-from .dashboard import connect
+from .journal import connect
 from .relay import time_left
 
 

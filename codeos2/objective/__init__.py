@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from .. import __file__ as package_file
 from ..accept import call, require, sha
 from ..budget import _active_seconds, ledger
-from ..dashboard import record
+from ..journal import record
 from ..relay import MODELS
 
 VM = "codeos2-pilot"

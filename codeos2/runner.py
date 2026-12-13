@@ -18,7 +18,8 @@ from uuid import uuid4
 from . import hosted
 from .accept import call, git, inspect, require
 from .budget import CAP, SECONDS, ledger, snapshot
-from .dashboard import ensure_dashboard, record
+from .dashboard import ensure_dashboard
+from .journal import record
 from .relay import server as relay_server, time_left
 from .vm import GuestActivity, GuestUncertain, lock_holder, proc_stat, threads_stopped
 

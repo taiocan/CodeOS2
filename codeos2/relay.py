@@ -12,7 +12,7 @@ from uuid import uuid4
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from .budget import CAP, SECONDS, reconcile, reserve, snapshot
-from .dashboard import record
+from .journal import record
 
 
 MODEL = "gpt-5.4-mini-2026-03-17"

@@ -1,5 +1,5 @@
 """A local read-only dashboard with a durable cursor."""
-from contextlib import closing
+from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
@@ -16,24 +16,13 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
+from . import journal as engineering_journal
+
 PORT = int(os.environ.get("CODEOS2_PORT", "8767"))
-DATABASE = Path(".codeos2/events.sqlite3")
-
-
-def connect():
-    DATABASE.parent.mkdir(mode=0o700, exist_ok=True)
-    db = sqlite3.connect(DATABASE)
-    db.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, layer TEXT, body TEXT)")
-    return db
-
-
-def record(layer, **payload):
-    with closing(connect()) as db, db:
-        db.execute("INSERT INTO events VALUES (NULL, ?, ?, ?)", (time.time(), layer, json.dumps(payload)))
 
 
 def identity():
-    return hashlib.sha256(os.fsencode(DATABASE.resolve())).hexdigest().encode("ascii")
+    return hashlib.sha256(os.fsencode(engineering_journal.DATABASE.resolve())).hexdigest().encode("ascii")
 
 
 def ensure_dashboard():
@@ -53,7 +42,8 @@ def ensure_dashboard():
 
     if ready():
         return url
-    with DATABASE.with_name("dashboard.log").open("a") as log:
+    log_path = engineering_journal.DATABASE.with_name("dashboard.log")
+    with log_path.open("a") as log:
         process = subprocess.Popen(
             [sys.executable, "-m", "codeos2.dashboard"], stdin=subprocess.DEVNULL,
             stdout=log, stderr=log, start_new_session=True, env={"CODEOS2_PORT": str(PORT)},
@@ -64,7 +54,7 @@ def ensure_dashboard():
         if process.poll() is not None:
             break
         time.sleep(0.1)
-    raise ValueError(f"Dashboard could not start on {url}; see .codeos2/dashboard.log")
+    raise ValueError(f"Dashboard could not start on {url}; see {log_path}")
 
 
 def _number(value):
@@ -335,7 +325,8 @@ def _reference_exists(reference, workdir):
 def overview():
     """Rebuild the register from protected specification and identified journals."""
     specification = json.loads(Path("spec/project.json").read_text(encoding="utf-8"))
-    root = DATABASE.parent
+    database = engineering_journal.DATABASE
+    root = database.parent
     workdir = Path.cwd()
     warnings, journals = set(), []
     now = time.time()
@@ -348,9 +339,11 @@ def overview():
 
     if not root.is_symlink() and root.exists():
         for directory, _, files in os.walk(root, onerror=walk_error, followlinks=False):
-            if "events.sqlite3" not in files:
+            directory = Path(directory)
+            name = database.name if directory == root else "events.sqlite3"
+            if name not in files:
                 continue
-            path = Path(directory) / "events.sqlite3"
+            path = directory / name
             relative = path.relative_to(root).as_posix()
             try:
                 if not stat.S_ISREG(path.lstat().st_mode):
@@ -556,10 +549,24 @@ class Dashboard(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         try:
-            with closing(connect()) as db:
+            with ExitStack() as stack:
+                db = None
                 while True:
-                    rows = db.execute("SELECT id, ts, layer, body FROM events WHERE id > ? ORDER BY id LIMIT 100",
-                                      (cursor,)).fetchall()
+                    # Wait for the writer to create the journal and its table.
+                    if db is None:
+                        path = engineering_journal.DATABASE
+                        if path.is_file():
+                            candidate = stack.enter_context(closing(sqlite3.connect(
+                                path.absolute().as_uri() + "?mode=ro", uri=True)))
+                            if candidate.execute(
+                                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'"
+                            ).fetchone():
+                                db = candidate
+                            else:
+                                stack.close()
+                    rows = () if db is None else db.execute(
+                        "SELECT id, ts, layer, body FROM events WHERE id > ? ORDER BY id LIMIT 100",
+                        (cursor,)).fetchall()
                     for cursor, ts, layer, body in rows:
                         event = json.dumps(dict(ts=ts, layer=layer, **json.loads(body)))
                         self.wfile.write(f"id: {cursor}\ndata: {event}\n\n".encode())

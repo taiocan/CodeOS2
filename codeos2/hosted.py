@@ -9,7 +9,7 @@ import time
 
 from . import budget, relay
 from .accept import git, inspect, mandatory, require, validate_receipt
-from .dashboard import record
+from .journal import record
 from .watch import watch
 
 

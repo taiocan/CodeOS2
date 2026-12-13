@@ -4,7 +4,7 @@ import json
 import subprocess
 import time
 
-from .dashboard import record
+from .journal import record
 
 
 def watch(run, deadline=None, baseline=None):
