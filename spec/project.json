@@ -726,6 +726,27 @@
           ]
         }
       ]
+    },
+    {
+      "id": "CO2-016",
+      "title": "Engineering Symmetry",
+      "outcome": "Ensure that autonomous engineering is governed by coherent requirements, valid verification and correctly attributed failures.",
+      "capabilities": [
+        "R1 Coherent obligations",
+        "R2 Verification accountability",
+        "R3 Valid verdicts",
+        "R4 Causal remediation",
+        "R5 Economic continuity"
+      ],
+      "edc": "spec/edc/CO2-016.md",
+      "core_capabilities": [
+        "semantic-invariance",
+        "engineering-intelligence-sovereignty"
+      ],
+      "constraints": "Registered by the owner on 2026-12-13; registration does not authorize implementation. Its own capability names (contract coherence, verification validity, failure attribution) are kept in the EDC; the portfolio association uses the canonical core capabilities. Representative cases: CO2-015-A findings F1-F6 and its automatic repair round (.codeos2/co2-015/root-cause-report.md).",
+      "depends_on": [
+        "CO2-015"
+      ]
     }
   ],
   "repository": "https://github.com/taiocan/CodeOS2",

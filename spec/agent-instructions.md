@@ -13,5 +13,6 @@ Turn consequential owner requests into: permanent product requirements, the curr
 ## Operational rules
 - Python always with `-B` and `PYTHONDONTWRITEBYTECODE=1`; remove `codeos2/**/__pycache__` before `objective pin`.
 - Charge guest time before waking a guest. Do not renew resources automatically.
+- Set framework contracts to `"rounds": 0`. A repair round is authorized only after the failure is classified as an implementation defect.
 - Consequential UI changes need real browser screenshots and the owner's visual acceptance.
 - Never modify protected main directly; the owner signs integrations.

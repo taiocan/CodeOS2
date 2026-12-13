@@ -1,3 +1,4 @@
+import sqlite3
 from contextlib import closing
 import json
 from pathlib import Path
@@ -12,6 +13,17 @@ try:
     from journal_location import JOURNAL, journal
 except ImportError:  # Run from the repository root rather than by discovery in tests/.
     from tests.journal_location import JOURNAL, journal
+
+# CO2-015-A migration: real-format revisions instead of placeholders; verdicts are read from the journal.
+BASE, MAIN, CANDIDATE = "b" * 40, "a" * 40, "c" * 40
+
+
+def trusted_verdicts(database, candidate):
+    """Trusted local verdicts recorded for a candidate, however the runner records them."""
+    with closing(sqlite3.connect(database)) as db:
+        bodies = [json.loads(body) for body, in db.execute("SELECT body FROM events WHERE layer='trust'")]
+    return [body.get("verdict") or "pass" for body in bodies if body.get("candidate") == candidate
+            and (body.get("verdict") in ("pass", "fail") or body.get("status") == "Locally verified")]
 
 
 class RunnerSimplificationTests(unittest.TestCase):
@@ -31,22 +43,23 @@ class RunnerSimplificationTests(unittest.TestCase):
 
     def test_only_local_verifier_rejections_record_failed_candidate_evidence(self):
         contract = {"scope": ["codeos2/"], "rounds": 1, "intent": "pilot", "interface": "fixture", "checks": ["case"]}
-        identity = {"project": "project", "base": "base"}
-        rejected = call("trust", source="Host verifier", status="Rejected by local verification",
-                        candidate="candidate", verdict="fail")
         for replies, modes in (([""], ["offline"]), ([None, "failed"], ["offline", "guest"]), ([], [])):
             with self.subTest(modes=modes), TemporaryDirectory() as directory:
+                # CO2-015-A migration: a real project directory and real-format revisions; the guarantee is checked
+                # through the journal (a rejection is a trusted failure for this candidate), not through a mocked call.
+                identity = {"project": directory, "base": BASE, "verifier_digest": "d" * 64}  # as framework_preflight provides
                 path = Path(directory) / "session.json"
+                database = Path(directory) / "events.sqlite3"
                 checkpoint = {**identity, "round": 0, "seen": [], "turn_finished": True, "completed": {"old": "verified"}}
-                candidate = Mock(return_value=("candidate", "tree"),
+                candidate = Mock(return_value=(CANDIDATE, "tree"),
                                  side_effect=None if modes else ValueError("No patch"))
                 with (patch.object(runner, "framework_preflight", return_value=(identity, "verify.sh")),
                       patch.object(runner, "framework_candidate", candidate),
                       patch.object(runner, "verify_local", side_effect=replies) as verify,
                       patch.object(runner, "remaining_time", return_value=60),
-                      patch.object(runner, "record") as record):
+                      patch.object(journal, "DATABASE", database)):
                     def next_round():
-                        self.assertEqual(record.call_args_list[1:], [rejected] if modes else [])
+                        self.assertEqual(trusted_verdicts(database, CANDIDATE), ["fail"] if modes else [])
                         self.assertNotIn("completed", json.loads(path.read_text()))
                         raise RuntimeError("next round")
 

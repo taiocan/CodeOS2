@@ -1,3 +1,5 @@
+from contextlib import closing
+import sqlite3
 import io
 import json
 import os
@@ -15,6 +17,17 @@ try:
     from journal_location import JOURNAL, journal
 except ImportError:  # Run from the repository root rather than by discovery in tests/.
     from tests.journal_location import JOURNAL, journal
+
+# CO2-015-A migration: real-format revisions instead of placeholders; verdicts are read from the journal.
+BASE, MAIN, CANDIDATE = "b" * 40, "a" * 40, "c" * 40
+
+
+def trusted_verdicts(database, candidate):
+    """Trusted local verdicts recorded for a candidate, however the runner records them."""
+    with closing(sqlite3.connect(database)) as db:
+        bodies = [json.loads(body) for body, in db.execute("SELECT body FROM events WHERE layer='trust'")]
+    return [body.get("verdict") or "pass" for body in bodies if body.get("candidate") == candidate
+            and (body.get("verdict") in ("pass", "fail") or body.get("status") == "Locally verified")]
 
 
 class ModelControls(unittest.TestCase):
@@ -136,11 +149,11 @@ class FrameworkVerification(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(runner, "git") as git, \
                 patch.object(runner, "ledger", return_value=(100, 0)), \
                 patch.object(runner, "snapshot", return_value={"active": 0, "expiry": None}), \
-                patch.object(runner, "seed_guest"), patch.object(runner, "record") as record, \
+                patch.object(runner, "seed_guest"), patch.object(journal, "DATABASE", Path(directory) / "events.sqlite3"), \
                 patch.object(runner, "freehand_turn"), \
-                patch.object(runner, "framework_candidate", return_value=("candidate", "tree")), \
+                patch.object(runner, "framework_candidate", return_value=(CANDIDATE, "tree")), \
                 patch.object(runner, "verify_local", side_effect=lambda _verifier, mode, *_: order.append(mode)):
-            git.side_effect = lambda *args: {"rev-parse": "base", "ls-remote": "main refs/heads/main"}.get(args[0], "")
+            git.side_effect = lambda *args: {"rev-parse": BASE, "ls-remote": MAIN + " refs/heads/main"}.get(args[0], "")
             project = Path(directory)
             (project / "verify.sh").touch()
             args = SimpleNamespace(project=directory, vm="guest", guest_repo="/repo", resume=False)
@@ -148,8 +161,8 @@ class FrameworkVerification(unittest.TestCase):
             hooks = (activity, lambda: order.append("model"), lambda: order.append("close"), activity.suspend)
             runner.run_framework(args, path, contract, None, *hooks)
             self.assertEqual(order, ["resume", "resume", "model", "close", "suspend", "offline", "resume", "guest", "suspend"])
-            git.assert_called_with("update-ref", "refs/heads/candidates/candidate", "candidate")
-            record.assert_called_with("trust", source="Host verifier", status="Locally verified", candidate="candidate")
+            git.assert_called_with("update-ref", f"refs/heads/candidates/{CANDIDATE}", CANDIDATE)
+            self.assertEqual(trusted_verdicts(Path(directory) / "events.sqlite3", CANDIDATE), ["pass"])
             checkpoint = json.loads(path.read_text())
             self.assertEqual(checkpoint["outcome"], "verified")
             args.resume = True
@@ -165,7 +178,7 @@ class FrameworkVerification(unittest.TestCase):
                 state = root / ".codeos2"
                 state.mkdir()
                 path = state / "session.json"
-                (state / "live-approved-base").write_text("base")
+                (state / "live-approved-base").write_text(BASE)
                 contract = {"intent": "improve", "interface": "compatible", "checks": ["test"],
                             "scope": ["codeos2/"], "rounds": rounds, "verifier": "verify.sh", "mode": "framework"}
                 (root / "verify.sh").touch()
@@ -173,7 +186,7 @@ class FrameworkVerification(unittest.TestCase):
                 args = SimpleNamespace(project=root, vm="guest", guest_repo="/repo", resume=False)
                 with patch.object(runner, "Path", side_effect=lambda path: root / path if str(path).startswith(".codeos2") else Path(path)), \
                         patch.object(runner, "git", side_effect=lambda *args: {
-                            "rev-parse": "base", "ls-remote": "main refs/heads/main"}.get(args[0], "")), \
+                            "rev-parse": BASE, "ls-remote": MAIN + " refs/heads/main"}.get(args[0], "")), \
                         patch.object(journal, "DATABASE", state / "events.sqlite3"), \
                         patch.object(runner, "GuestActivity") as activity, patch.object(runner, "guest") as guest, \
                         patch.object(runner, "relay_server") as relay_server, \

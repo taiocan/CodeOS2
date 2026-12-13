@@ -22,6 +22,7 @@ except ImportError:  # Run from the repository root rather than by discovery in 
     from tests.journal_location import JOURNAL, journal
 
 CANDIDATE = "c" * 40
+BASE = "b" * 40  # CO2-015-A migration: a real-format baseline instead of the placeholder "base"
 SPEC = {"title": "x", "direction": [], "upgrades": [
     {"id": "ZED-9", "title": "Synthetic", "outcome": "o", "capabilities": [], "depends_on": [], "objectives": [
         {"id": "ZED-9-Q", "title": "First", "outcome": "o", "depends_on": []}]}]}
@@ -61,7 +62,7 @@ class Workspace(unittest.TestCase):
         args = SimpleNamespace(project=str(self.root), vm="guest", guest_repo="/repo", resume=False)
         path = self.root / ".codeos2/session.json"
         with patch.object(runner, "git", side_effect=lambda *a: {
-                    "rev-parse": "base", "ls-remote": "base\trefs/heads/main"}.get(a[0], "")), \
+                    "rev-parse": BASE, "ls-remote": BASE + "\trefs/heads/main"}.get(a[0], "")), \
                 patch.object(runner, "seed_guest"), patch.object(runner, "check_git_identity"), \
                 patch.object(runner, "freehand_turn"), \
                 patch.object(runner, "framework_candidate",
