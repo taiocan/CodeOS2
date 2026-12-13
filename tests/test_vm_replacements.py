@@ -17,6 +17,10 @@ import unittest
 from unittest.mock import patch
 
 from codeos2 import budget, runner
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 # Wherever QEMU supervision is defined (runner today, vm after extraction).
 supervision = sys.modules[runner.GuestActivity.__module__]
@@ -44,7 +48,7 @@ class Replacements(unittest.TestCase):
         os.chdir(root)
         Path(".codeos2/guest").mkdir(parents=True)
         Path(".codeos2/live-approved-base").write_text("base\n")
-        self.enterContext(patch("codeos2.dashboard.DATABASE", root / ".codeos2/events.sqlite3"))
+        self.enterContext(patch(f"{JOURNAL}.DATABASE", root / ".codeos2/events.sqlite3"))
         self.pidfile = root / ".codeos2/guest/qemu.pid"
         self.vm = subprocess.Popen(["qemu-system-x86_64", "-c", VM, "-pidfile", str(self.pidfile)],
                                    executable=sys.executable)

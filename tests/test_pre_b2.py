@@ -16,6 +16,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 from codeos2 import budget, dashboard, runner
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 CANDIDATE = "c" * 40
 SPEC = {"title": "x", "direction": [], "upgrades": [
@@ -46,9 +50,9 @@ class Workspace(unittest.TestCase):
         Path("spec").mkdir()
         Path("spec/project.json").write_text(json.dumps(SPEC))
         (self.root / "verify.sh").touch()
-        self.enterContext(patch.object(dashboard, "DATABASE", self.root / ".codeos2/events.sqlite3"))
+        self.enterContext(patch.object(journal, "DATABASE", self.root / ".codeos2/events.sqlite3"))
         budget.ledger(initialize=True, durable=True)
-        dashboard.record("direction", authorization="open", upgrade="ZED-9", objective="ZED-9-Q")
+        journal.record("direction", authorization="open", upgrade="ZED-9", objective="ZED-9-Q")
 
     def framework(self, checkpoint=None, intent="improve", verdicts=None, candidate=(CANDIDATE, "tree")):
         """Run one framework objective with the guest, model and Git replaced."""
@@ -79,7 +83,7 @@ class FailedLocalVerification(Workspace):
                     self.framework(verdicts=verdicts)
                 self.assertEqual(self.verification(), ("fail", CANDIDATE))
                 Path(".codeos2/session.json").unlink()
-                dashboard.record("trust", source="check", verdict="pass", candidate="d" * 40)
+                journal.record("trust", source="check", verdict="pass", candidate="d" * 40)
 
     def test_no_candidate_is_not_a_verification(self):
         with self.assertRaisesRegex(ValueError, "feedback rounds exhausted"):
@@ -139,11 +143,11 @@ class OneAccountingPath(Workspace):
         self.fail("Stand-in QEMU did not start")
 
     def intervals(self):
-        with dashboard.connect() as db:
+        with journal.connect() as db:
             return db.execute("SELECT operation_id FROM intervals").fetchall()
 
     def open_intervals(self):
-        with dashboard.connect() as db:
+        with journal.connect() as db:
             return db.execute("SELECT operation_id FROM intervals WHERE ended_at IS NULL "
                               "ORDER BY operation_id").fetchall()
 

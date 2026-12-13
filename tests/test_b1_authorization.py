@@ -16,6 +16,10 @@ from unittest.mock import Mock, patch
 from urllib.request import Request, build_opener
 
 from codeos2 import budget, relay, runner
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 MONTH = 30 * 24 * 3600
 FIRST = b'data: {"type":"fixture.first"}\n\n'
@@ -40,7 +44,7 @@ class Fixture(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         (self.root / ".codeos2").mkdir()
         self.database = self.root / ".codeos2/events.sqlite3"
-        self.enterContext(patch("codeos2.dashboard.DATABASE", self.database))
+        self.enterContext(patch(f"{JOURNAL}.DATABASE", self.database))
 
 
 class RelayStreamTests(Fixture):

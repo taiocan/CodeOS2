@@ -7,13 +7,17 @@ import unittest
 from unittest.mock import patch
 
 from codeos2 import budget, runner
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 
 class SliceAResourceAuthorityTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.database = self.root / "events.sqlite3"
-        self.enterContext(patch("codeos2.dashboard.DATABASE", self.database))
+        self.enterContext(patch(f"{JOURNAL}.DATABASE", self.database))
 
     def test_expired_pre_upgrade_ledger_refuses_reservation_after_reopen(self):
         with sqlite3.connect(self.database) as db:

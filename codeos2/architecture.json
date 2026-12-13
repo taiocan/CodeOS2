@@ -1,0 +1,231 @@
+{
+ "description": "Authoritative architecture of the codeos2 package: responsibilities, owned state, interfaces and allowed dependencies. tests/test_architecture.py enforces that every module is declared and every intra-package import is an allowed dependency or a named exception.",
+ "modules": {
+  "codeos2": {
+   "responsibility": "Package root; its location identifies the trusted package for pinning.",
+   "owns": [],
+   "interface": [
+    "__file__"
+   ],
+   "depends_on": []
+  },
+  "codeos2.accept": {
+   "responsibility": "Protected independent verification of product and framework candidates. Also supplies shared command helpers (require, call, git, sha) to other modules: a known coupling outside CO2-006.",
+   "owns": [
+    "verification receipts in their run directories"
+   ],
+   "interface": [
+    "verify()",
+    "verify_framework()",
+    "require()",
+    "call()",
+    "git()",
+    "sha()"
+   ],
+   "depends_on": []
+  },
+  "codeos2.journal": {
+   "status": "planned (CO2-006-B)",
+   "responsibility": "The authoritative append-only engineering journal: its location, connection and event recording.",
+   "owns": [
+    ".codeos2/events.sqlite3 and its events table"
+   ],
+   "interface": [
+    "DATABASE",
+    "connect()",
+    "record(layer, **payload)"
+   ],
+   "depends_on": []
+  },
+  "codeos2.dashboard": {
+   "responsibility": "Read-only projection of the specification, the journals and protected main; serves the local viewer.",
+   "owns": [],
+   "files": [
+    "codeos2/dashboard.html",
+    "codeos2/dashboard.mjs"
+   ],
+   "interface": [
+    "overview()",
+    "identity()",
+    "ensure_dashboard()",
+    "PORT"
+   ],
+   "depends_on": [
+    "codeos2.journal"
+   ]
+  },
+  "codeos2.budget": {
+   "responsibility": "Ledger accounting: authorized limits, reservations, active intervals and spend.",
+   "owns": [
+    "budget, reservations and intervals tables of the journal database"
+   ],
+   "interface": [
+    "ledger()",
+    "snapshot()",
+    "reserve()",
+    "reconcile()"
+   ],
+   "depends_on": [
+    "codeos2.journal"
+   ]
+  },
+  "codeos2.relay": {
+   "responsibility": "Model relay: per-request reservation and reconciliation; the only holder of the provider credential.",
+   "owns": [],
+   "interface": [
+    "server()",
+    "time_left()",
+    "MODELS"
+   ],
+   "depends_on": [
+    "codeos2.budget",
+    "codeos2.journal"
+   ]
+  },
+  "codeos2.vm": {
+   "responsibility": "Guest lifecycle and conservative charging of guest activity.",
+   "owns": [
+    "guest activity state under .codeos2/guest"
+   ],
+   "interface": [
+    "GuestActivity",
+    "launch()"
+   ],
+   "depends_on": [
+    "codeos2.accept",
+    "codeos2.budget",
+    "codeos2.journal",
+    "codeos2.relay"
+   ]
+  },
+  "codeos2.watch": {
+   "responsibility": "Records observations of hosted runs.",
+   "owns": [],
+   "interface": [
+    "watch()"
+   ],
+   "depends_on": [
+    "codeos2.journal"
+   ]
+  },
+  "codeos2.hosted": {
+   "responsibility": "Hosted dispatch, observation, cancellation and exact-SHA promotion.",
+   "owns": [],
+   "interface": [
+    "dispatch and reconcile functions used by the runner"
+   ],
+   "depends_on": [
+    "codeos2.accept",
+    "codeos2.budget",
+    "codeos2.journal",
+    "codeos2.relay",
+    "codeos2.watch"
+   ]
+  },
+  "codeos2.runner": {
+   "responsibility": "Autonomous run loop for product objectives.",
+   "owns": [
+    "run checkpoints under .codeos2"
+   ],
+   "interface": [
+    "start()",
+    "remaining_time()",
+    "stop_process()",
+    "interrupted()"
+   ],
+   "depends_on": [
+    "codeos2.accept",
+    "codeos2.budget",
+    "codeos2.hosted",
+    "codeos2.journal",
+    "codeos2.relay",
+    "codeos2.vm"
+   ]
+  },
+  "codeos2.objective": {
+   "responsibility": "Framework objective inputs, pins and authorization.",
+   "owns": [
+    "objective directories: contract, checks, pins, ledger"
+   ],
+   "interface": [
+    "Objective",
+    "helper_environment()",
+    "exclusive()",
+    "directory()"
+   ],
+   "depends_on": [
+    "codeos2",
+    "codeos2.accept",
+    "codeos2.budget",
+    "codeos2.journal",
+    "codeos2.relay",
+    "codeos2.objective.verify"
+   ]
+  },
+  "codeos2.objective.__main__": {
+   "responsibility": "Maintainer entry point for a pinned framework objective.",
+   "owns": [],
+   "interface": [
+    "pin, open, clear, run, verify, close"
+   ],
+   "depends_on": [
+    "codeos2.accept",
+    "codeos2.objective",
+    "codeos2.objective.guest",
+    "codeos2.objective.verify",
+    "codeos2.runner"
+   ]
+  },
+  "codeos2.objective.guest": {
+   "responsibility": "Guest preparation and charged guest sessions for framework objectives.",
+   "owns": [],
+   "interface": [
+    "awake()",
+    "boot()",
+    "clear()"
+   ],
+   "depends_on": [
+    "codeos2.accept",
+    "codeos2.objective",
+    "codeos2.runner",
+    "codeos2.vm"
+   ]
+  },
+  "codeos2.objective.verify": {
+   "responsibility": "Credential-free framework verification of objective candidates.",
+   "owns": [],
+   "interface": [
+    "verify()"
+   ],
+   "depends_on": [
+    "codeos2.accept",
+    "codeos2.objective",
+    "codeos2.runner"
+   ]
+  }
+ },
+ "exceptions": [
+  {
+   "from": [
+    "codeos2.budget",
+    "codeos2.relay",
+    "codeos2.vm",
+    "codeos2.watch",
+    "codeos2.hosted",
+    "codeos2.runner",
+    "codeos2.objective"
+   ],
+   "to": "codeos2.dashboard",
+   "status": "to be removed by CO2-006-B",
+   "reason": "The journal is still owned by codeos2.dashboard."
+  },
+  {
+   "from": [
+    "codeos2.runner"
+   ],
+   "to": "codeos2.dashboard",
+   "status": "approved-current",
+   "reason": "The runner starts the read-only viewer (ensure_dashboard); runner.py is outside CO2-006."
+  }
+ ]
+}

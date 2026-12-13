@@ -8,6 +8,10 @@ import unittest
 from unittest.mock import patch
 
 from codeos2 import dashboard
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 from test_dashboard_overview import A, B, C, authorization, trust
 
 
@@ -22,7 +26,7 @@ class DashboardAttentionTest(unittest.TestCase):
             {"id": "next"},
         ]}))
         self.root = Path("journals")
-        self.enterContext(patch.object(dashboard, "DATABASE", self.root / "events.sqlite3"))
+        self.enterContext(patch.object(journal, "DATABASE", self.root / "events.sqlite3"))
 
     def write(self, folder, events, *, budget=None, intervals=()):
         path = self.root / folder / "events.sqlite3"

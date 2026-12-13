@@ -9,6 +9,10 @@ import unittest
 from unittest.mock import patch
 
 from codeos2 import dashboard
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 
 A, B, C = (symbol * 40 for symbol in "abc")
@@ -37,7 +41,7 @@ class DashboardOverviewTest(unittest.TestCase):
         ]}))
         self.root = Path("journals")
         self.root.mkdir()
-        for mock in (patch.object(dashboard, "DATABASE", self.root / "events.sqlite3"),
+        for mock in (patch.object(journal, "DATABASE", self.root / "events.sqlite3"),
                      patch.object(dashboard.time, "time", return_value=100)):
             mock.start()
             self.addCleanup(mock.stop)

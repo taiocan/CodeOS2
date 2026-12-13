@@ -5,12 +5,16 @@ import unittest
 from unittest.mock import patch
 
 from codeos2.budget import CAP, SECONDS, ledger, reconcile, reconcile_interval, reserve, snapshot
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 
 class BudgetTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
-        self.enterContext(patch("codeos2.dashboard.DATABASE", Path(directory) / "events.sqlite3"))
+        self.enterContext(patch(f"{JOURNAL}.DATABASE", Path(directory) / "events.sqlite3"))
 
     def test_resume_fails_closed_without_ledger(self):
         with self.assertRaises(ValueError):

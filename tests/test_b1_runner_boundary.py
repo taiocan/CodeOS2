@@ -8,6 +8,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 from codeos2 import budget, runner
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 
 class RunnerBoundaryTests(unittest.TestCase):
@@ -23,7 +27,7 @@ class RunnerBoundaryTests(unittest.TestCase):
             state.mkdir()
             args = SimpleNamespace(project=project, vm="pilot", guest_repo="/guest", resume=True)
             now = time.time()
-            with patch("codeos2.dashboard.DATABASE", state / "events.sqlite3"):
+            with patch(f"{JOURNAL}.DATABASE", state / "events.sqlite3"):
                 expiry = now - 1 if exhausted == "expiry" else None
                 started, _ = budget.ledger(initialize=True, durable=True, expiry=expiry)
                 if exhausted == "active":

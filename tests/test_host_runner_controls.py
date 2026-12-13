@@ -11,6 +11,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 from codeos2 import budget, dashboard, relay, runner
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 
 class ModelControls(unittest.TestCase):
@@ -81,7 +85,7 @@ class GuestAccounting(unittest.TestCase):
                 try:
                     self.assertEqual(process.stdout.readline().strip(), "locked")
                     self.assertEqual(runner.lock_holder(pidfile), process.pid)
-                    with patch.object(dashboard, "DATABASE", root / "ledger.sqlite3"), \
+                    with patch.object(journal, "DATABASE", root / "ledger.sqlite3"), \
                             patch.object(relay, "SECONDS", 0.2):
                         budget.ledger(initialize=True, durable=True)
                         activity = runner.GuestActivity(pidfile, time.time())
@@ -170,7 +174,7 @@ class FrameworkVerification(unittest.TestCase):
                 with patch.object(runner, "Path", side_effect=lambda path: root / path if str(path).startswith(".codeos2") else Path(path)), \
                         patch.object(runner, "git", side_effect=lambda *args: {
                             "rev-parse": "base", "ls-remote": "main refs/heads/main"}.get(args[0], "")), \
-                        patch.object(dashboard, "DATABASE", state / "events.sqlite3"), \
+                        patch.object(journal, "DATABASE", state / "events.sqlite3"), \
                         patch.object(runner, "GuestActivity") as activity, patch.object(runner, "guest") as guest, \
                         patch.object(runner, "relay_server") as relay_server, \
                         patch.object(runner, "ensure_dashboard"), patch.object(runner, "record"), \
@@ -201,7 +205,7 @@ class FrameworkVerification(unittest.TestCase):
             (root / "contract.json").write_text(json.dumps({"mode": "framework"}))
             db = root / "events.sqlite3"
             with patch.object(runner, "Path", side_effect=lambda path: root / path if str(path).startswith(".codeos2") else Path(path)), \
-                    patch.object(dashboard, "DATABASE", db), patch.object(runner, "GuestActivity") as activity:
+                    patch.object(journal, "DATABASE", db), patch.object(runner, "GuestActivity") as activity:
                 budget.ledger(initialize=True, expiry=time.time() + 100)
                 budget.reserve(100, request_id="keep")
                 before = db.read_bytes()

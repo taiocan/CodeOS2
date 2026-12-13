@@ -15,6 +15,10 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from codeos2 import dashboard
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40
 SPEC = {"title": "x", "direction": [], "upgrades": [
@@ -33,7 +37,7 @@ class OverviewTests(unittest.TestCase):
         self.state.mkdir()
         Path("spec").mkdir()
         self.spec(SPEC)
-        self.enterContext(patch.object(dashboard, "DATABASE", Path(".codeos2/events.sqlite3")))
+        self.enterContext(patch.object(journal, "DATABASE", Path(".codeos2/events.sqlite3")))
 
     def spec(self, value):
         Path("spec/project.json").write_text(json.dumps(value))

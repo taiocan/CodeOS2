@@ -430,11 +430,56 @@
       "depends_on": [
         "CO2-003"
       ],
-      "constraints": "Deferred by the owner on 2026-12-13: Engineering Portfolio Observability (CO2-009) takes priority. The intent is retained, not retired.",
+      "constraints": "Deferred by the owner on 2026-12-13 in favour of CO2-009; activated by the owner on 2026-12-13 after CO2-009-B. Do not refactor accept.py or runner.py within this scope; no architecture management framework or abstraction without demonstrated necessity.",
       "core_capabilities": [
         "atomic-architecture"
       ],
-      "disposition": "deferred"
+      "architecture": "codeos2/architecture.json",
+      "objectives": [
+        {
+          "id": "CO2-006-A",
+          "title": "Authoritative architecture definition",
+          "outcome": "One authoritative, mechanically interpretable architecture definition of the codeos2 package (responsibilities, owned state, interfaces, allowed dependencies, named exceptions), enforced by one protected test and reachable from the portfolio's Architecture column.",
+          "scope": [
+            "codeos2/architecture.json",
+            "tests/test_architecture.py",
+            "Owner-authorized migration of 16 protected test files to tests/journal_location.py"
+          ],
+          "acceptance_conditions": [
+            "The architecture test passes on main and fails on a forbidden import, an undeclared module and a removed exception.",
+            "The migrated tests pass on main and on a throwaway journal move, with no assertion weakened.",
+            "The owner signs the definition."
+          ],
+          "constraints": "Prepared by the maintainer without FreeHand; $0 model expenditure, about 45 minutes. No Markdown parsing; no duplicate definition.",
+          "contrasting": [
+            "Main: architecture test passes.",
+            "A forbidden import (dashboard -> runner), an undeclared module and removing the journal exception each fail it."
+          ],
+          "depends_on": []
+        },
+        {
+          "id": "CO2-006-B",
+          "title": "Journal ownership",
+          "outcome": "codeos2.journal owns the authoritative journal (location, connection, recording); trusted engineering operations no longer depend on the dashboard implementation, and the dashboard only reads.",
+          "scope": [
+            "codeos2/journal.py (new), codeos2/dashboard.py, and import lines of budget, relay, vm, watch, hosted, runner and objective",
+            "tests/ (new files only)"
+          ],
+          "acceptance_conditions": [
+            "All protected suites and the architecture test without the journal exception pass.",
+            "Every trusted writer imports and records without codeos2/dashboard.py present, into the one patched journal location.",
+            "Behaviour, schema, data and accounting authority unchanged; guest checks pass."
+          ],
+          "constraints": "Do not refactor accept.py or runner.py beyond import lines. $2 model expenditure, 900 s active execution, 90 minutes total engineering, one repair round for implementation defects only, no renewal.",
+          "contrasting": [
+            "Main: the dependency-independence check fails (writers import codeos2.dashboard).",
+            "A throwaway journal move (scratch, never shown to the agent) passes all migrated protected tests and the architecture test without the exception."
+          ],
+          "depends_on": [
+            "CO2-006-A"
+          ]
+        }
+      ]
     },
     {
       "id": "CO2-007",

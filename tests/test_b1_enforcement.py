@@ -11,13 +11,17 @@ from unittest.mock import patch
 from urllib.error import URLError
 
 from codeos2 import budget, relay
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 
 class ResourceEnforcementTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.database = self.root / "events.sqlite3"
-        self.enterContext(patch("codeos2.dashboard.DATABASE", self.database))
+        self.enterContext(patch(f"{JOURNAL}.DATABASE", self.database))
 
     def relay_attempt(self, exhausted):
         path = self.root / "relay.sock"

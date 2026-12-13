@@ -13,6 +13,10 @@ import unittest
 from unittest.mock import patch
 
 from codeos2 import budget, relay
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 SOL = {"CODEOS2_MODEL": "gpt-6.2-sol", "CODEOS2_OUTPUT_TOKEN_CAP": "32768", "CODEOS2_REQUEST_COST_CAP": "1108448"}
 MINI = {"CODEOS2_MODEL": "gpt-5.4-mini-2026-03-17", "CODEOS2_OUTPUT_TOKEN_CAP": "8192",
@@ -26,7 +30,7 @@ class RelayModelTests(unittest.TestCase):
     def reset(self):
         self.doCleanups()
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(patch("codeos2.dashboard.DATABASE", self.root / "events.sqlite3"))
+        self.enterContext(patch(f"{JOURNAL}.DATABASE", self.root / "events.sqlite3"))
         budget.ledger(initialize=True, durable=True)
 
     def completed(self, model, inputs=1000, cached=0, outputs=100, **changes):

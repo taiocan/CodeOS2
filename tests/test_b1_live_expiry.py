@@ -11,6 +11,10 @@ import unittest
 from unittest.mock import patch
 
 from codeos2 import budget, relay
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 
 class LiveExpiryTest(unittest.TestCase):
@@ -46,7 +50,7 @@ class LiveExpiryTest(unittest.TestCase):
             settings = {"CODEOS2_MODEL": relay.MODEL, "OPENAI_API_KEY": "fixture",
                         "CODEOS2_OUTPUT_TOKEN_CAP": str(relay.OUTPUT_CAP),
                         "CODEOS2_REQUEST_COST_CAP": str(relay.REQUEST_CAP)}
-            with patch("codeos2.dashboard.DATABASE", root / "events.sqlite3"), patch.dict(os.environ, settings):
+            with patch(f"{JOURNAL}.DATABASE", root / "events.sqlite3"), patch.dict(os.environ, settings):
                 expiry = time.time() + 1
                 budget.ledger(initialize=True, durable=True, expiry=expiry)
                 with patch.object(relay, "build_opener") as upstream, relay.server(path) as server:

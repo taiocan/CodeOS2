@@ -3,12 +3,16 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from codeos2 import budget
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 
 class ApprovedBoundaryTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(patch("codeos2.dashboard.DATABASE", root/"events.sqlite3"))
+        self.enterContext(patch(f"{JOURNAL}.DATABASE", root/"events.sqlite3"))
 
     def test_durable_explicit_expiry_denies_atomic_reservation(self):
         with patch("codeos2.budget.time.time", return_value=100):

@@ -8,11 +8,15 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from codeos2 import budget, dashboard, runner, vm
+try:
+    from journal_location import JOURNAL, journal
+except ImportError:  # Run from the repository root rather than by discovery in tests/.
+    from tests.journal_location import JOURNAL, journal
 
 
 class RunnerSimplificationTests(unittest.TestCase):
     def test_discovery_refuses_an_open_legacy_interval_without_changing_it(self):
-        with TemporaryDirectory() as directory, patch("codeos2.dashboard.DATABASE", Path(directory) / "ledger.sqlite3"):
+        with TemporaryDirectory() as directory, patch(f"{JOURNAL}.DATABASE", Path(directory) / "ledger.sqlite3"):
             budget.ledger(initialize=True, durable=True)
             started = time.time()
             budget.reconcile_interval("legacy:open", "codeos2-legacy", started, None)
@@ -21,7 +25,7 @@ class RunnerSimplificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unreconciled legacy attempt interval"):
                     activity.discover()
                 identify.assert_not_called()
-            with closing(dashboard.connect()) as db:
+            with closing(journal.connect()) as db:
                 self.assertEqual(db.execute("SELECT operation_id, started_at, ended_at FROM intervals").fetchall(),
                                  [("codeos2-legacy", started, None)])
 
