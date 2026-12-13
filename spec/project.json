@@ -9,22 +9,12 @@
     {
       "id": "simplicity",
       "title": "Simplicity",
-      "statement": "As simple as possible, but not simpler. Subtractive and comparative engineering apply to every objective."
+      "statement": "Always make everything as simple as possible, but not simpler."
     },
     {
       "id": "sovereignty",
       "title": "Sovereignty",
-      "statement": "Rent intelligence. Own engineering capability and authority."
-    },
-    {
-      "id": "coherence",
-      "title": "Capability coherence",
-      "statement": "Develop capabilities as coherent parts of CodeOS, not isolated features. Assess each consequential change against Understand, Deliver and Evolve. Ensure relevant information remains visible, behavior independently verifiable and architecture maintainable. Preserve atomicity and avoid unnecessary coupling."
-    },
-    {
-      "id": "semantic-entropy",
-      "title": "Semantic integrity",
-      "statement": "Minimize unintended semantic entropy while preserving intentional solution freedom."
+      "statement": "Rent intelligence; own engineering knowledge, experience, evaluation, learning capability and decision authority."
     }
   ],
   "product_requirements": [
@@ -74,34 +64,43 @@
   ],
   "objectives": [
     {
-      "id": "understand",
-      "title": "Understand",
-      "statement": "Persistent, transparent engineering understanding.",
+      "id": "visual-engineering",
+      "title": "1. Visual Engineering",
+      "statement": "Make engineering reality continuously understandable and inspectable, from engineering intent to operational product and acceptance evidence.",
       "capabilities": [
-        "Persistent engineering intent",
-        "Standardized visual engineering"
+        "CO2-002 · Standardized visual engineering"
       ]
     },
     {
-      "id": "deliver",
-      "title": "Deliver",
-      "statement": "Useful, independently verified software.",
+      "id": "semantic-invariance",
+      "title": "2. Semantic Invariance",
+      "statement": "Preserve intended engineering meaning throughout the engineering lifecycle. Minimize unintended semantic entropy while preserving intentional solution freedom. Connect required guarantees to trustworthy acceptance evidence.",
       "capabilities": [
-        "Protected autonomous development",
-        "Evidence-Driven Contracts",
-        "Independent verification"
+        "CO2-003 · Evidence-Driven Contracts"
       ]
     },
     {
-      "id": "evolve",
-      "title": "Evolve",
-      "statement": "Easier subsequent changes and increasing engineering capability.",
+      "id": "atomic-architecture",
+      "title": "3. Atomic Architecture",
+      "statement": "Enable localized, independently understandable, verifiable and maintainable change. Minimize unnecessary coupling, complexity and change propagation.",
       "capabilities": [
-        "Atomic architecture",
-        "Continuous simplification",
-        "Cumulative private learning"
-      ],
-      "direction": "Cumulative Engineering Intelligence (not active)"
+        "CO2-006 · Atomic architecture"
+      ]
+    },
+    {
+      "id": "product-delivery",
+      "title": "4. Product Delivery",
+      "statement": "Autonomously deliver useful, independently verified and maintainable software with measurably less total engineering effort.",
+      "capabilities": [
+        "CO2-007 · Business software delivery"
+      ]
+    },
+    {
+      "id": "engineering-intelligence-sovereignty",
+      "title": "5. Engineering Intelligence Sovereignty",
+      "statement": "Continuously accumulate, validate and reuse privately owned engineering intelligence. Learn from actual engineering outcomes and make subsequent engineering decisions and execution demonstrably more effective.",
+      "capabilities": [],
+      "direction": "Future"
     }
   ],
   "upgrades": [
@@ -429,7 +428,8 @@
       ],
       "depends_on": [
         "CO2-003"
-      ]
+      ],
+      "constraints": "Deferred by the owner on 2026-12-13: Engineering Portfolio Observability (CO2-009) takes priority. The intent is retained, not retired."
     },
     {
       "id": "CO2-007",
@@ -457,6 +457,23 @@
       "constraints": "Deferred: registration does not authorize implementation. Complete CO2-003-C and close CO2-003 before activating this upgrade. Before activation, apply independent subtractive review and comparative engineering to the supplied EDC. Preserve the original parent EDC and its obligations. Do not introduce a generalized obligation management engine, parallel registry, identity service or additional lifecycle. Preserve all approved EDC outcomes unless their meaning is explicitly revised with owner authorization.",
       "depends_on": [
         "CO2-003"
+      ]
+    },
+    {
+      "id": "CO2-009",
+      "title": "Engineering Portfolio Observability",
+      "outcome": "Provide a complete, compact and mechanically derived overview of the CodeOS engineering portfolio, making engineering objectives, capability contributions, realization status, semantic fidelity and invested resources visible and inspectable.",
+      "capabilities": [
+        "O1 Portfolio overview",
+        "O2 Core capability associations",
+        "O3 Engineering status and semantic fidelity",
+        "O4 Resource observability",
+        "O5 Authoritative navigation"
+      ],
+      "edc": "spec/edc/CO2-009.md",
+      "constraints": "Next strategic priority (owner, 2026-12-13). Registration does not authorize implementation: a consolidated realization proposal is approved first. The supplied EDC is preserved until any semantic change is explicitly approved.",
+      "depends_on": [
+        "CO2-008"
       ]
     }
   ],
