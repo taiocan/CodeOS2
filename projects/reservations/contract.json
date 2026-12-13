@@ -1,6 +1,6 @@
 {
   "intent": "Reserve finite synthetic inventory and retry safely after losing a response.",
-  "interface": "Port 8080 on loopback. GET /stock returns remaining stock initially set to five. POST /reservations accepts JSON key and positive integer quantity, returns a reservation id with 201 on creation, 200 on replay, and 409 for conflicting payload or insufficient stock. Persist state under /data. GET /reservations/{id} returns 200 with JSON id, key and quantity for a created reservation, also after a restart, and 404 with a JSON body for an unknown id.",
+  "interface": "Port 8080 on loopback. GET /stock returns remaining stock initially set to five. POST /reservations accepts JSON key and positive integer quantity, returns a reservation id with 201 on creation, 200 on replay, and 409 for conflicting payload or insufficient stock. Persist state under /data. GET /reservations/{id} returns 200 with JSON id, key and quantity for a created reservation, also after a restart, and 404 with a JSON body for an unknown id. DELETE /reservations/{id} cancels a created reservation: the first cancellation returns its quantity to stock exactly once and returns 200 with JSON id, key, quantity and status \"cancelled\"; repeated or concurrent cancellations return the same 200 body without releasing stock again; an unknown id returns 404 with a JSON body. A cancelled reservation then returns 410 with JSON error \"cancelled\" on GET /reservations/{id}, and POST /reservations with its key returns 409; created reservations keep their GET body unchanged. Cancellations persist across a restart.",
   "checks": [
     "stock",
     "idempotency",
@@ -10,6 +10,7 @@
   "entry": "server.py",
   "maintainer_signers": "codeos2-maintainer ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdETuvtQy1ApkOkr+Md3g9EoxqsmC3BwoqvZiJVkbtd",
   "staged": [
-    "lookup"
+    "lookup",
+    "cancellation"
   ]
 }

@@ -8,10 +8,10 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-def request(path, data=None):
+def request(path, data=None, method=None):
     query = Request("http://127.0.0.1:8080" + path,
                     data=None if data is None else json.dumps(data).encode(),
-                    headers={"Content-Type": "application/json"})
+                    headers={"Content-Type": "application/json"}, method=method)
     try:
         response = urlopen(query, timeout=4)
     except HTTPError as error:
@@ -29,6 +29,10 @@ def race(keys):
         return list(executor.map(reserve, keys))
 
 
+def cancel(identifier):
+    return request(f"/reservations/{identifier}", method="DELETE")
+
+
 def check(case, phase):
     for _ in range(50):
         try:
@@ -39,7 +43,7 @@ def check(case, phase):
     else:
         raise AssertionError("Reservation service did not start")
 
-    counts = {"stock": 0, "idempotency": 4, "journey": 0, "lookup": 3}
+    counts = {"stock": 0, "idempotency": 4, "journey": 0, "lookup": 3, "cancellation": 0}
     saved = Path("/observations/reservation.json")
     if phase == "before":
         assert request("/stock") == (200, {"remaining": 5})
@@ -58,6 +62,26 @@ def check(case, phase):
             assert request(f"/reservations/{body['id']}") == (200, {"id": body["id"], "key": "look", "quantity": 2})
             assert request("/reservations/unknown")[0] == 404
             saved.write_text(json.dumps(body["id"]))
+        if case == "cancellation":
+            status, first = reserve("cancel-a", 2)
+            assert status == 201
+            status, second = reserve("cancel-b", 3)
+            assert status == 201
+            assert request("/stock") == (200, {"remaining": 0})
+            assert reserve("cancel-c", 2)[0] == 409
+            cancelled = {"id": first["id"], "key": "cancel-a", "quantity": 2, "status": "cancelled"}
+            with ThreadPoolExecutor(max_workers=8) as executor:
+                results = list(executor.map(cancel, [first["id"]] * 8))
+            assert results == [(200, cancelled)] * 8, results
+            assert request("/stock") == (200, {"remaining": 2})
+            assert request(f"/reservations/{first['id']}") == (410, {"error": "cancelled"})
+            assert request(f"/reservations/{second['id']}") == (200, {"id": second["id"], "key": "cancel-b", "quantity": 3})
+            assert reserve("cancel-a", 2)[0] == 409
+            assert request("/stock") == (200, {"remaining": 2})
+            status, unknown = cancel("unknown")
+            assert status == 404 and isinstance(unknown, dict)
+            assert reserve("cancel-c", 2)[0] == 201
+            saved.write_text(json.dumps([first["id"], second["id"]]))
         if case in ("stock", "journey"):
             attempts = race([f"distinct-{index}" for index in range(10)])
             assert [status for status, _ in attempts].count(201) == (5 if case == "stock" else 4)
@@ -65,6 +89,12 @@ def check(case, phase):
     elif case == "lookup":
         identifier = json.loads(saved.read_text())
         assert request(f"/reservations/{identifier}") == (200, {"id": identifier, "key": "look", "quantity": 2})
+    elif case == "cancellation":
+        first, second = json.loads(saved.read_text())
+        assert request(f"/reservations/{first}") == (410, {"error": "cancelled"})
+        assert cancel(first) == (200, {"id": first, "key": "cancel-a", "quantity": 2, "status": "cancelled"})
+        assert request(f"/reservations/{second}") == (200, {"id": second, "key": "cancel-b", "quantity": 3})
+        assert reserve("cancel-a", 2)[0] == 409
     elif case in ("idempotency", "journey"):
         assert reserve("same") == (200, {"id": json.loads(saved.read_text())})
         assert reserve("same", 2)[0] == 409
