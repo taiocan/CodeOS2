@@ -317,10 +317,26 @@ def _contract(root, journal):
     return None
 
 
+def _reference_exists(reference, workdir):
+    if (not isinstance(reference, str) or not reference
+            or re.match(r"\s*(?:/|[a-z][a-z\d+.-]*:)", reference, re.IGNORECASE)
+            or any(char in reference for char in "\\\t\r\n")):
+        return False
+    relative = Path(reference)
+    if ".." in relative.parts:
+        return False
+    path = workdir / relative
+    try:
+        return stat.S_ISREG(os.lstat(os.path.join(workdir, reference)).st_mode) and path.resolve().is_relative_to(workdir)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def overview():
     """Rebuild the register from protected specification and identified journals."""
     specification = json.loads(Path("spec/project.json").read_text(encoding="utf-8"))
     root = DATABASE.parent
+    workdir = Path.cwd()
     warnings, journals = set(), []
     now = time.time()
 
@@ -350,7 +366,7 @@ def overview():
 
     def add_upgrade(uid, title, registered, acceptance=None, outcome=None):
         upgrades[uid] = dict(id=uid, title=title, registered=registered, objectives=[],
-                             acceptance=acceptance, attention=[], outcome=outcome)
+                             acceptance=acceptance, attention=[], outcome=outcome, missing_references=[])
 
     def add_entry(uid, eid, title, kind, registered=None):
         entry = dict(id=eid, title=title, registered=kind != "unregistered", kind=kind)
@@ -365,6 +381,13 @@ def overview():
         acceptance = upgrade.get("acceptance")
         status = acceptance.get("status") if isinstance(acceptance, dict) else None
         add_upgrade(uid, upgrade.get("title"), True, status, upgrade.get("outcome"))
+        view = upgrades[uid]
+        for field in ("core_capabilities", "disposition", "superseded_by", "edc", "architecture",
+                      "edc_revisions", "constraints", "depends_on"):
+            if field in upgrade:
+                view[field] = upgrade[field]
+        view["missing_references"] = [upgrade[field] for field in ("edc", "architecture")
+                                      if field in upgrade and not _reference_exists(upgrade[field], workdir)]
         if upgrade.get("objectives"):
             for objective in upgrade["objectives"]:
                 add_entry(uid, objective["id"], objective.get("title"), "objective", objective)

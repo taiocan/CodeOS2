@@ -11,36 +11,40 @@ header,.toolbar{display:flex;align-items:baseline;justify-content:space-between;
 h1,h2,h3,h4,p,ul{margin:0 0 .4rem}
 h1{font-size:clamp(1.6rem,3vw,2.4rem)}
 h2{font-size:1.125rem}
-a,summary,#connection{color:var(--accent)}
+a,summary{color:var(--accent)}
 input{padding:.25rem .5rem;border:1px solid var(--line);border-radius:.35rem;background:var(--panel);color:var(--text);max-width:55vw}
-article,.card,.layer{background:var(--panel);border:1px solid var(--line);border-radius:.55rem;padding:.7rem .85rem}
-#objectives,#highlights,.layers{display:grid;gap:.55rem;margin-block:.5rem}
+article,.card{background:var(--panel);border:1px solid var(--line);border-radius:.55rem;padding:.7rem .85rem}
+#objectives,#highlights{display:grid;gap:.55rem;margin-block:.5rem}
 #foundation{display:grid;gap:.55rem;margin-block:.5rem;grid-template-columns:repeat(2,minmax(0,1fr))}
 .mission{grid-column:1/-1;font-size:1.125rem;margin:0}
-article>details>summary{list-style-position:outside;margin-left:1rem}
-article>details>summary>*{margin-bottom:.2rem}
-#objectives,.layers{grid-template-columns:repeat(3,minmax(0,1fr))}
+#objectives{grid-template-columns:repeat(3,minmax(0,1fr))}
 #highlights{grid-template-columns:repeat(2,minmax(0,1fr))}
-@media(max-width:48rem){#foundation,#objectives,#highlights,.layers{grid-template-columns:1fr}}
+@media(max-width:48rem){#foundation,#objectives,#highlights{grid-template-columns:1fr}}
 .card p:last-child,.card ul:last-child{margin-bottom:0}
 #highlights section{padding:.35rem 0}
 article{margin-block:.55rem}
 .attention{color:#ffce92}
-#overview-warnings:empty,#overview-status:empty,#upgrade-status:empty,#connection:empty{display:none}
+#overview-warnings:empty,#overview-status:empty,#upgrade-status:empty{display:none}
 summary{cursor:pointer;padding-block:.25rem}
 .table-scroll{overflow-x:auto;margin-block:.55rem}
 table{border-collapse:collapse;width:100%;min-width:55rem;font-size:.875rem;font-variant-numeric:tabular-nums}
 th,td{text-align:left;vertical-align:top;padding:.4rem .5rem;border-block-start:1px solid var(--line)}
 thead th{color:var(--muted)}
-tbody th{font-weight:normal;width:26%}
-td:last-child{width:25%}
+article tbody th{font-weight:normal;width:26%}
+article td:last-child{width:25%}
+.portfolio .association{text-align:center;white-space:nowrap}
+.portfolio tfoot{font-weight:600}
+.upgrade-toggle{background:none;border:0;color:var(--accent);font:inherit;text-align:left;padding:0;cursor:pointer}
+.upgrade-toggle::before{content:"▸";margin-inline-end:.4rem}
+.upgrade-toggle[aria-expanded="true"]::before{content:"▾"}
+.upgrade-detail>td{padding:0 .5rem;border:0}
+[hidden]{display:none}
 small{display:block;font-size:.8rem}
 small,dt,.muted,time{color:var(--muted)}
 .record + .record{margin-top:.35rem;padding-top:.35rem;border-top:1px solid var(--line)}
 .summary{display:flex;flex-wrap:wrap;gap:.4rem 1.2rem;margin:0;font-size:.875rem}
 dd{margin:0;font-variant-numeric:tabular-nums}
 ol,ul{padding-left:1.25rem}
-pre{white-space:pre-wrap}
 </style>
 <header><h1>CodeOS2</h1><p><a href="/specification">Project specification</a></p></header>
 <section id="foundation" aria-label="Strategic foundation"></section>
@@ -58,8 +62,6 @@ pre{white-space:pre-wrap}
 <p id="overview-status" role="status"></p>
 <ul id="overview-warnings" aria-label="Overview warnings"></ul>
 <div id="upgrades"></div>
-<details id="pilot" hidden></details>
-<p id="connection" role="status"></p>
 <details id="product-requirements">
 <summary>Product requirements</summary>
 </details>
