@@ -546,6 +546,93 @@
           ]
         }
       ]
+    },
+    {
+      "id": "CO2-010",
+      "title": "Semantic Invariance",
+      "outcome": "Minimize unintended semantic degradation throughout the engineering lifecycle, make residual degradation observable and progressively accumulate validated, reusable domain knowledge.",
+      "capabilities": [
+        "Canonical EDC (CO2-011)",
+        "Semantic Zero-Copy (CO2-012)",
+        "Deliberate Context Isolation (CO2-013)",
+        "Semantic Comparator (CO2-014)",
+        "Cross-context semantic invariance"
+      ],
+      "edc": "spec/edc/CO2-010.md",
+      "core_capabilities": [
+        "semantic-invariance"
+      ],
+      "constraints": "Registration does not authorize implementation. Sections 1 and 2 of the EDC propose amendments to spec/strategic_foundation.md and spec/agent-instructions.md; this registration does not apply them. Its section EDC-04 is superseded by CO2-014 (owner, 2026-12-13).",
+      "depends_on": [
+        "CO2-003"
+      ]
+    },
+    {
+      "id": "CO2-011",
+      "title": "Canonical EDC",
+      "outcome": "Consequential business and engineering concepts acquire stable, authoritative and reusable meanings that remain accessible throughout the engineering lifecycle and across successive engineering objectives.",
+      "capabilities": [
+        "Reduce semantic ambiguity at its source"
+      ],
+      "edc": "spec/edc/CO2-010.md",
+      "core_capabilities": [
+        "semantic-invariance"
+      ],
+      "constraints": "Defined by section EDC-01 of spec/edc/CO2-010.md. Registration does not authorize implementation.",
+      "depends_on": [
+        "CO2-010"
+      ]
+    },
+    {
+      "id": "CO2-012",
+      "title": "Semantic Zero-Copy",
+      "outcome": "Every consequential architecture, implementation and verification activity derives its governing meaning directly from applicable authoritative sources rather than exclusively from downstream interpretations or accumulated conversational context.",
+      "capabilities": [
+        "Reduce opportunities for semantic degradation"
+      ],
+      "edc": "spec/edc/CO2-010.md",
+      "core_capabilities": [
+        "semantic-invariance"
+      ],
+      "constraints": "Defined by section EDC-02 of spec/edc/CO2-010.md. Registration does not authorize implementation.",
+      "depends_on": [
+        "CO2-010"
+      ]
+    },
+    {
+      "id": "CO2-013",
+      "title": "Deliberate Context Isolation",
+      "outcome": "Verification expectations are established independently of the realization being assessed, preserving the ability to discover consequential differences between authoritative intent and implementation.",
+      "capabilities": [
+        "Reduce correlated semantic errors during verification"
+      ],
+      "edc": "spec/edc/CO2-010.md",
+      "core_capabilities": [
+        "semantic-invariance"
+      ],
+      "constraints": "Defined by section EDC-03 of spec/edc/CO2-010.md. Registration does not authorize implementation.",
+      "depends_on": [
+        "CO2-010"
+      ]
+    },
+    {
+      "id": "CO2-014",
+      "title": "Semantic Comparator",
+      "outcome": "Make residual semantic degradation observable and enable continuous improvement of engineering fidelity.",
+      "capabilities": [
+        "O1 Semantic assessment",
+        "O2 Assessment independence",
+        "O3 Engineering intelligence"
+      ],
+      "edc": "spec/edc/CO2-014.md",
+      "core_capabilities": [
+        "semantic-invariance",
+        "engineering-intelligence-sovereignty"
+      ],
+      "constraints": "The first Semantic Comparator EDC supplied by the owner on 2026-12-13 is authoritative; section EDC-04 of spec/edc/CO2-010.md is superseded by it. Registration does not authorize implementation.",
+      "depends_on": [
+        "CO2-010"
+      ]
     }
   ],
   "repository": "https://github.com/taiocan/CodeOS2",
