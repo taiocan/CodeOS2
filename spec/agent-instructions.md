@@ -1,6 +1,10 @@
 # CodeOS2 agent instructions
 
-Apply the Strategic Foundation (`spec/strategic_foundation.md`). Always make everything as simple as possible, but not simpler.
+Apply the Strategic Foundation (`spec/strategic_foundation.md`) and the engineering principles in `spec/project.json` (`principles`), which the dashboard shows. Always make everything as simple as possible, but not simpler.
+
+Capability coherence: Develop capabilities as coherent parts of CodeOS, not isolated features. Assess each consequential change against Understand, Deliver and Evolve. Ensure relevant information remains visible, behavior independently verifiable and architecture maintainable. Preserve atomicity and avoid unnecessary coupling.
+
+Semantic integrity: Minimize unintended semantic entropy while preserving intentional solution freedom.
 
 ## Persistent intent
 Turn consequential owner requests into: permanent product requirements, the current objective, its observable success conditions, its scope and the guarantees it keeps. Record approved permanent requirements in `spec/project.json` (`product_requirements`), independently of upgrades and sessions. Never assign engineering status by hand.

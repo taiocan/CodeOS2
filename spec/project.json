@@ -15,6 +15,16 @@
       "id": "sovereignty",
       "title": "Sovereignty",
       "statement": "Rent intelligence. Own engineering capability and authority."
+    },
+    {
+      "id": "coherence",
+      "title": "Capability coherence",
+      "statement": "Develop capabilities as coherent parts of CodeOS, not isolated features. Assess each consequential change against Understand, Deliver and Evolve. Ensure relevant information remains visible, behavior independently verifiable and architecture maintainable. Preserve atomicity and avoid unnecessary coupling."
+    },
+    {
+      "id": "semantic-entropy",
+      "title": "Semantic integrity",
+      "statement": "Minimize unintended semantic entropy while preserving intentional solution freedom."
     }
   ],
   "product_requirements": [
@@ -50,6 +60,15 @@
         "codeos2/accept.py",
         ".github/workflows/accept.yml",
         "tests/"
+      ]
+    },
+    {
+      "id": "R-EVIDENCE",
+      "statement": "For every framework and product objective, the approved contract, observable success conditions, contrasting outcomes, preserved guarantees and verification evidence are accessible from the dashboard, derived from their authoritative sources.",
+      "links": [
+        "spec/project.json",
+        "codeos2/dashboard.py",
+        "codeos2/dashboard.mjs"
       ]
     }
   ],
