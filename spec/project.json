@@ -696,6 +696,29 @@
       "depends_on": [
         "CO2-010"
       ]
+    },
+    {
+      "id": "CO2-015",
+      "title": "Independent Verification Architecture",
+      "outcome": "Enable trustworthy, independently executable verification of engineering outputs without dependency on their production mechanism or execution lifecycle.",
+      "capabilities": [
+        "R1 Verification independence",
+        "R2 Evidence identity",
+        "R3 Verification validity",
+        "R4 Lifecycle independence",
+        "R5 Resource accountability",
+        "R6 Architectural economy"
+      ],
+      "edc": "spec/edc/CO2-015.md",
+      "core_capabilities": [
+        "atomic-architecture",
+        "semantic-invariance",
+        "engineering-intelligence-sovereignty"
+      ],
+      "constraints": "Registered by the owner on 2026-12-13; registration does not authorize implementation. Lesson recorded from CO2-006-B: execution, resource accounting, verification evidence and acceptance are distinct responsibilities and should not be unnecessarily coupled.",
+      "depends_on": [
+        "CO2-006"
+      ]
     }
   ],
   "repository": "https://github.com/taiocan/CodeOS2",
