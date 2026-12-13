@@ -430,7 +430,7 @@
       "depends_on": [
         "CO2-003"
       ],
-      "constraints": "Deferred by the owner on 2026-12-13 in favour of CO2-009; activated by the owner on 2026-12-13 after CO2-009-B. Do not refactor accept.py or runner.py within this scope; no architecture management framework or abstraction without demonstrated necessity.",
+      "constraints": "Deferred by the owner on 2026-12-13 in favour of CO2-009; activated by the owner on 2026-12-13 after CO2-009-B. Do not refactor accept.py or runner.py within this scope; no architecture management framework or abstraction without demonstrated necessity. Formal acceptance deferred (owner, 2026-12-13): CO2-006-B is integrated (f41f5ee, identical tree to transplant 0911765 of 16e53f2) on independent evidence (objective mechanism offline; real guest 10/10 for baseline 9cd60c7 and 0911765 through the per-objective verifier), but that evidence is not recorded as a trusted verdict in any journal, so the dashboard shows the original failed verdict. An acceptance record (f09a2e7) was integrated in error by the preparer and is withdrawn here. Evidence, the failed guest clear and the engineering overrun are kept in the preparer's records.",
       "core_capabilities": [
         "atomic-architecture"
       ],
@@ -479,25 +479,7 @@
             "CO2-006-A"
           ]
         }
-      ],
-      "acceptance": {
-        "status": "accepted",
-        "objectives": {
-          "CO2-006-A": "ea261cc: codeos2/architecture.json and tests/test_architecture.py (passes on main; fails on a forbidden import, an undeclared module and a premature exception removal); 16 tests migrated, the duplicate allowed-imports test superseded; 3 missed host and guest tests migrated in 9cd60c7.",
-          "CO2-006-B": "FreeHand candidate 16e53f2 (round 0), transplanted unchanged as 0911765 onto 9cd60c7 and integrated with identical tree by the signed commit after this chain's first step. Objective mechanism offline: protected 169 + host 7, candidate 172, page 21, independence 3/3. Real guest (proven per-objective verifier, linked charged ledger): baseline 9cd60c7 10/10, then 0911765 10/10."
-        },
-        "demonstrated": [
-          "One authoritative, mechanically enforced architecture definition of the codeos2 package.",
-          "codeos2.journal owns the journal; every trusted writer records with codeos2/dashboard.py absent; the runner's viewer start is the one approved dependency on the dashboard.",
-          "Behaviour, data, schema and accounting unchanged: all protected suites, including host and real-guest, pass."
-        ],
-        "limitations": [
-          "accept.py still supplies shared helpers and runner.py still starts the viewer: both out of scope.",
-          "The shared objective mechanism cannot verify on the real guest (uid defect, recorded); real-guest evidence came from the per-objective verifier, as authorized.",
-          "Preparation missed three host and guest tests (about 40 minutes, one extra signing cycle) and cited an older guest run instead of the recorded guest defect.",
-          "Guest clearing failed before the verification runs (tar error in the guest); baseline and candidate ran under the same uncleared guest state."
-        ]
-      }
+      ]
     },
     {
       "id": "CO2-007",
@@ -715,7 +697,7 @@
         "semantic-invariance",
         "engineering-intelligence-sovereignty"
       ],
-      "constraints": "Registered by the owner on 2026-12-13; registration does not authorize implementation. Lesson recorded from CO2-006-B: execution, resource accounting, verification evidence and acceptance are distinct responsibilities and should not be unnecessarily coupled.",
+      "constraints": "Registered by the owner on 2026-12-13; registration does not authorize implementation. Lesson recorded from CO2-006-B: execution, resource accounting, verification evidence and acceptance are distinct responsibilities and should not be unnecessarily coupled. Concrete architectural inputs (owner): independent verification evidence that no journal records as a trusted verdict (CO2-009-A, CO2-006-B); the authorization lifecycle (a closed ledger is sealed and the objective mechanism verifies only a direct child of an open authorization's baseline); integration semantics (identical-tree integration requires a passing trusted verdict).",
       "depends_on": [
         "CO2-006"
       ]
