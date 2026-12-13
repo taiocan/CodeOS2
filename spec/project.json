@@ -495,7 +495,8 @@
         "engineering-intelligence-sovereignty"
       ],
       "edc_revisions": [
-        "2026-12-13, owner-authorized: the portfolio uses the five canonical core capabilities of the Strategic Foundation (spec/project.json) as its capability columns instead of the six listed in O1, O2 and AC1. The EDC text is unchanged."
+        "2026-12-13, owner-authorized: the portfolio uses the five canonical core capabilities of the Strategic Foundation (spec/project.json) as its capability columns instead of the six listed in O1, O2 and AC1. The EDC text is unchanged.",
+        "2026-12-13, owner-authorized revision of O5: the portfolio matrix has two mandatory columns, EDC and Architecture, giving direct access without expanding a row, for upgrades and their objectives; this supersedes O5's 'without requiring additional matrix columns'. The EDC text is unchanged."
       ],
       "objectives": [
         {
@@ -519,6 +520,29 @@
           ],
           "depends_on": [
             "CO2-003-C"
+          ]
+        },
+        {
+          "id": "CO2-009-B",
+          "title": "EDC and Architecture columns",
+          "outcome": "The portfolio matrix and each objective row give direct EDC and Architecture navigation at the applicable revision, distinguishing valid references, legitimately undefined artifacts and missing or invalid references.",
+          "scope": [
+            "codeos2/dashboard.py, codeos2/dashboard.mjs, codeos2/dashboard.html and new tests",
+            "References and revisions read from spec/project.json and protected main"
+          ],
+          "acceptance_conditions": [
+            "Independent overview and page checks pass with all protected checks.",
+            "An integrated objective's contract is linked at its integrated commit, never at a later or current revision.",
+            "Undefined, missing or invalid, and valid references stay distinct without expanding a row.",
+            "An actual browser screenshot is reviewed and accepted by the owner."
+          ],
+          "constraints": "Narrow correction within CO2-009, which stays formally unaccepted. No new state, served paths, pages, other dashboard refinements, architectural mechanisms or infrastructure. $1.50 model expenditure, 600 s active execution, 60 minutes total engineering, one repair round for implementation defects only, no renewal.",
+          "contrasting": [
+            "Main before the change: every new overview and page check fails on the missing references and columns.",
+            "Fixtures include a revised EDC with a later unrelated commit and a side-branch change, a missing EDC, an invalid architecture path, an integrated objective whose contract changed later, and an upgrade with nothing defined."
+          ],
+          "depends_on": [
+            "CO2-009-A"
           ]
         }
       ]
