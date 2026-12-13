@@ -25,7 +25,6 @@
    "depends_on": []
   },
   "codeos2.journal": {
-   "status": "planned (CO2-006-B)",
    "responsibility": "The authoritative append-only engineering journal: its location, connection and event recording.",
    "owns": [
     ".codeos2/events.sqlite3 and its events table"
@@ -205,20 +204,6 @@
   }
  },
  "exceptions": [
-  {
-   "from": [
-    "codeos2.budget",
-    "codeos2.relay",
-    "codeos2.vm",
-    "codeos2.watch",
-    "codeos2.hosted",
-    "codeos2.runner",
-    "codeos2.objective"
-   ],
-   "to": "codeos2.dashboard",
-   "status": "to be removed by CO2-006-B",
-   "reason": "The journal is still owned by codeos2.dashboard."
-  },
   {
    "from": [
     "codeos2.runner"
