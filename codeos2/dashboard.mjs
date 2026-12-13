@@ -76,6 +76,20 @@ function relativeFile(path) {
     !/(?:^|\/)(?:\.|%2e){2}(?:[/?#]|$)/i.test(path.trimEnd());
 }
 
+function blobLink(repository, revision, path, text) {
+  if (!repository || typeof path !== "string") return null;
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
+  if (!relativeFile(encoded)) return null;
+  return link(text, `${repository}/blob/${revision ?? "main"}/${encoded}`);
+}
+
+function referenceValue(entry, key, repository, revision = entry[`${key}_revision`]) {
+  if (!(key in entry)) return "—";
+  const path = entry[key];
+  if (entry.missing_references?.includes(path)) return "missing";
+  return blobLink(repository, revision, path, revision ? revision.slice(0, 7) : "main") ?? path;
+}
+
 function renderProductRequirements(target, requirements, repository) {
   const summary = element("summary", "Product requirements");
   if (!requirements.length) {
@@ -169,6 +183,16 @@ function renderEntry(entry, kind, open, repository) {
   const accepted = element("td");
   accepted.append(evidence(acceptanceLabel[acceptance.state], acceptance, repository));
 
+  const contractRevision = acceptance.state === "integrated" && typeof acceptance.candidate === "string" &&
+    /^[0-9a-f]{40}$/.test(acceptance.candidate) ? acceptance.candidate : entry.contract_revision;
+  if (kind === "objective") {
+    for (const [label, value] of [["EDC", referenceValue(entry, "contract", repository, contractRevision)],
+      ["Architecture", referenceValue(entry, "architecture", repository)]]) {
+      const line = element("small");
+      line.append(`${label}: `, value);
+      specification.append(line);
+    }
+  }
   const ledger = element("td");
   const details = expandable("Authorization records and verification evidence");
   details.open = open;
@@ -180,14 +204,13 @@ function renderEntry(entry, kind, open, repository) {
     details.append(element("strong", label), list(Array.isArray(value) ? value : [value]));
   }
   if ("contract" in entry) {
-    const ref = acceptance.state === "integrated" && typeof acceptance.candidate === "string" &&
-      /^[0-9a-f]{40}$/.test(acceptance.candidate) ? acceptance.candidate : "main";
     const paths = Array.isArray(entry.contract) ? entry.contract : [entry.contract];
     const contract = element("p");
     contract.append(element("strong", "Approved contract"));
     for (const [index, path] of paths.entries()) {
-      contract.append(index ? ", " : " ",
-        repository && typeof path === "string" && relativeFile(path) ? link(path, `${repository}/blob/${ref}/${path}`) : path);
+      const reference = entry.missing_references?.includes(entry.contract) ? null
+        : blobLink(repository, contractRevision, path, path);
+      contract.append(index ? ", " : " ", reference ?? path);
     }
     details.append(contract);
   }
@@ -313,10 +336,8 @@ function reference(upgrade, key, label, repository) {
   const node = element("p");
   if (upgrade.missing_references?.includes(path)) {
     node.append(`${label}: `, element("span", `${path} · missing`, "attention"));
-  } else if (repository && typeof path === "string" && relativeFile(path)) {
-    node.append(link(label, repository + "/blob/main/" + path), `: ${path}`);
   } else {
-    node.textContent = `${label}: ${path}`;
+    node.append(blobLink(repository, upgrade[`${key}_revision`], path, label) ?? label, `: ${path}`);
   }
   return node;
 }
@@ -343,10 +364,15 @@ function renderUpgrade(view, upgrade, capabilities, repository) {
   const label = `${id} · ${title}`;
   view.toggle.textContent = label;
   for (const cell of Array.from(view.row.children).slice(1)) cell.remove();
+  const referenceCells = ["edc", "architecture"].map(key => {
+    const cell = element("td");
+    cell.append(referenceValue(upgrade, key, repository));
+    return cell;
+  });
   view.row.append(...associations.map(mark => element("td", mark, "association")), statusCell,
     element("td", records.length ? measured(spend, cost) : "—"),
-    element("td", records.length ? measured(time, portfolioElapsed) : "—"), element("td", "Not assessed"));
-  view.detailCell.setAttribute("colspan", String(capabilities.length + 5));
+    element("td", records.length ? measured(time, portfolioElapsed) : "—"), element("td", "Not assessed"), ...referenceCells);
+  view.detailCell.setAttribute("colspan", String(capabilities.length + 7));
   if (view.active !== active) view.setOpen(active);
   view.active = active;
   view.searchable = [id, title, ...objectives.flatMap(entry => [entry.id, entry.title])].join(" ").toLowerCase();
@@ -372,7 +398,7 @@ function renderUpgrade(view, upgrade, capabilities, repository) {
   }
   // Keep entry disclosures open while the overview refreshes.
   const open = new Set(Array.from(matrix.children)
-    .filter(row => row.children[0].children[2].open).map(row => row.dataset.entry));
+    .filter(row => Array.from(row.children[0].children).at(-1).open).map(row => row.dataset.entry));
   matrix.replaceChildren(...objectives.map(entry => renderEntry(entry, entryKind(entry, id), open.has(entry.id), repository)));
   accounting.replaceChildren(element("h4", `Cumulative totals${totals.complete ? "" : " · incomplete"}`),
     facts(resources({...totals, spent_usd: spend.value, active_seconds: time.value},
@@ -422,7 +448,7 @@ export function startOverview(register, search, status, connection, warnings, re
       const header = element("tr");
       column(header, "Upgrade");
       for (const {label} of capabilities) column(header, label, "association");
-      for (const label of ["Status", "Cost", "Agent time", "Semantic fidelity"]) column(header, label);
+      for (const label of ["Status", "Cost", "Agent time", "Semantic fidelity", "EDC", "Architecture"]) column(header, label);
       head.replaceChildren(header);
       legend.replaceChildren(element("p", capabilities.map(({label, title}) => `${label}: ${title}`).join(" · ")),
         element("p", "✓ intended contribution (not proof of achievement) · · none · ? not assessed"));
@@ -446,7 +472,7 @@ export function startOverview(register, search, status, connection, warnings, re
       totalLabel.setAttribute("scope", "row");
       totals.append(totalLabel, ...capabilities.map((_, index) => element("td",
         String(rows.filter(({associations}) => associations[index] === "✓").length), "association")),
-        element("td"), element("td", totalSpend), element("td", totalTime), element("td"));
+        element("td"), element("td", totalSpend), element("td", totalTime), element("td"), element("td"), element("td"));
       foot.replaceChildren(totals);
       const sections = [head, ...upgrades.map(({id}) => views.get(id).group), foot];
       if (sections.length !== table.children.length || sections.some((node, index) => node !== table.children[index])) {

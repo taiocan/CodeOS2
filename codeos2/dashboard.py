@@ -363,6 +363,31 @@ def overview():
                 journals.append(journal)
 
     upgrades, entries, events, authorizations, ledgers = {}, {}, {}, {}, {}
+    main_tip = None
+    revisions = {}
+
+    def add_references(view, *fields):
+        nonlocal main_tip
+        missing = view["missing_references"] = []
+        for field in fields:
+            if field not in view:
+                continue
+            reference = view[field]
+            if not _reference_exists(reference, workdir):
+                missing.append(reference)
+                continue
+            if main_tip is None:
+                main_tip = _read_git("show-ref", "--verify", "--hash", "refs/heads/main")
+            if not main_tip:
+                continue
+            path = Path(reference).as_posix()
+            if path not in revisions:
+                # Include changes introduced by a merge relative to its first parent.
+                revisions[path] = _read_git("--literal-pathspecs", "log", "--first-parent", "-1",
+                                            "--no-show-signature", "--no-notes", "--format=%H", main_tip, "--", path)
+            revision = revisions[path]
+            if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+                view[f"{field}_revision"] = revision
 
     def add_upgrade(uid, title, registered, acceptance=None, outcome=None):
         upgrades[uid] = dict(id=uid, title=title, registered=registered, objectives=[],
@@ -370,9 +395,12 @@ def overview():
 
     def add_entry(uid, eid, title, kind, registered=None):
         entry = dict(id=eid, title=title, registered=kind != "unregistered", kind=kind)
-        for field in ("outcome", "scope", "acceptance_conditions", "constraints", "contrasting", "contract"):
+        for field in ("outcome", "scope", "acceptance_conditions", "constraints", "contrasting", "contract",
+                      "architecture"):
             if isinstance(registered, dict) and field in registered:
                 entry[field] = registered[field]
+        if isinstance(registered, dict):
+            add_references(entry, "contract", "architecture")
         upgrades[uid]["objectives"].append(entry)
         entries[uid, eid] = entry
 
@@ -386,8 +414,7 @@ def overview():
                       "edc_revisions", "constraints", "depends_on"):
             if field in upgrade:
                 view[field] = upgrade[field]
-        view["missing_references"] = [upgrade[field] for field in ("edc", "architecture")
-                                      if field in upgrade and not _reference_exists(upgrade[field], workdir)]
+        add_references(view, "edc", "architecture")
         if upgrade.get("objectives"):
             for objective in upgrade["objectives"]:
                 add_entry(uid, objective["id"], objective.get("title"), "objective", objective)
