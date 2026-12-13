@@ -393,7 +393,30 @@
             "CO2-003-A"
           ]
         }
-      ]
+      ],
+      "acceptance": {
+        "status": "accepted",
+        "objectives": {
+          "CO2-003-A": "verified 3ec00afd372ceca70d7c595bff6cb43c3b5b3206 (round 0); integrated with identical tree as c4162dd0a66687c023afd7fd9d3e45242a5a72a0, hosted run https://github.com/taiocan/CodeOS2/actions/runs/49016313558",
+          "CO2-003-B": "verified and promoted exactly as 0eff862f4d101023c72f9fd01fa99b94d7bee3fd (round 0), hosted run https://github.com/taiocan/CodeOS2/actions/runs/49094428568",
+          "CO2-003-C": "verified 8c341d880e5ed3c6e1643c537b1053c3ed60873e (round 0); integrated with identical tree by the signed commit preceding this acceptance record"
+        },
+        "demonstrated_benefits": [
+          "Three objectives, two framework and one product, were delivered in round 0 without a repair round: CO2-003-A $0.199 / 299 s, CO2-003-B $0.093 / 116 s, CO2-003-C $0.369 / 380 s.",
+          "Every new check was shown before launch to fail on main only for the missing behaviour. CO2-003-B's check also rejected a non-transactional and a memory-only variant; after delivery, CO2-003-C's check rejected candidate variants that accept an identical tree from any branch or any verdict.",
+          "Each objective's approved meaning (outcome, scope, success conditions, preserved guarantees, contrasting outcomes, contract) and its verification evidence are reachable from its own register row; a product contract links to its integrated commit.",
+          "Signed integrations of verified framework candidates are shown as integrated from protected main by identical tree, without status assigned by hand; this corrected CO2-002-B and CO2-003-A."
+        ],
+        "limitations": [
+          "The evidence is three small objectives without a comparison group: consistent with less specification and verification rework, not proof of it.",
+          "The preparer's own sequence still failed three times before any spend (an unregistered objective at open, an unset host Git identity, a defective harness variant).",
+          "The checks do not detect reading the checked-out branch instead of refs/heads/main; identical-tree integration is only as current as the dashboard's local main.",
+          "Contrasting outcomes are recorded by the preparer in the registration; the dashboard displays them but does not reproduce them.",
+          "CO2-002-C still shows a failed verdict and no acceptance: its integrated tree includes the maintainer correction, so no verified candidate has that tree.",
+          "Framework contracts stay host-local under .codeos2; product runs still show a redundant 'Contract unavailable' authorization line beside the approved contract link.",
+          "Engineering time is the preparer's clock; Claude Code's own model use is not metered."
+        ]
+      }
     },
     {
       "id": "CO2-006",
