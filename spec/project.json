@@ -66,40 +66,27 @@
     {
       "id": "visual-engineering",
       "title": "1. Visual Engineering",
-      "statement": "Make engineering reality continuously understandable and inspectable, from engineering intent to operational product and acceptance evidence.",
-      "capabilities": [
-        "CO2-002 · Standardized visual engineering"
-      ]
+      "statement": "Make engineering reality continuously understandable and inspectable, from engineering intent to operational product and acceptance evidence."
     },
     {
       "id": "semantic-invariance",
       "title": "2. Semantic Invariance",
-      "statement": "Preserve intended engineering meaning throughout the engineering lifecycle. Minimize unintended semantic entropy while preserving intentional solution freedom. Connect required guarantees to trustworthy acceptance evidence.",
-      "capabilities": [
-        "CO2-003 · Evidence-Driven Contracts"
-      ]
+      "statement": "Preserve intended engineering meaning throughout the engineering lifecycle. Minimize unintended semantic entropy while preserving intentional solution freedom. Connect required guarantees to trustworthy acceptance evidence."
     },
     {
       "id": "atomic-architecture",
       "title": "3. Atomic Architecture",
-      "statement": "Enable localized, independently understandable, verifiable and maintainable change. Minimize unnecessary coupling, complexity and change propagation.",
-      "capabilities": [
-        "CO2-006 · Atomic architecture"
-      ]
+      "statement": "Enable localized, independently understandable, verifiable and maintainable change. Minimize unnecessary coupling, complexity and change propagation."
     },
     {
       "id": "product-delivery",
       "title": "4. Product Delivery",
-      "statement": "Autonomously deliver useful, independently verified and maintainable software with measurably less total engineering effort.",
-      "capabilities": [
-        "CO2-007 · Business software delivery"
-      ]
+      "statement": "Autonomously deliver useful, independently verified and maintainable software with measurably less total engineering effort."
     },
     {
       "id": "engineering-intelligence-sovereignty",
       "title": "5. Engineering Intelligence Sovereignty",
       "statement": "Continuously accumulate, validate and reuse privately owned engineering intelligence. Learn from actual engineering outcomes and make subsequent engineering decisions and execution demonstrably more effective.",
-      "capabilities": [],
       "direction": "Future"
     }
   ],
@@ -498,7 +485,7 @@
         "O5 Authoritative navigation"
       ],
       "edc": "spec/edc/CO2-009.md",
-      "constraints": "Dependency on CO2-008 narrowed (owner, 2026-12-13) to what the portfolio needs, all provided by existing mechanisms: registration in spec/project.json through signed documentation steps, permanent CO2 identifiers, the verbatim EDC under spec/edc/, objectives as the one subordinate level, depends_on references. CO2-008 acceptance is not claimed. No additional registry, dashboard page, status store, resource accounting mechanism or identity migration.",
+      "constraints": "Dependency on CO2-008 narrowed (owner, 2026-12-13) to what the portfolio needs, all provided by existing mechanisms: registration in spec/project.json through signed documentation steps, permanent CO2 identifiers, the verbatim EDC under spec/edc/, objectives as the one subordinate level, depends_on references. CO2-008 acceptance is not claimed. No additional registry, dashboard page, status store, resource accounting mechanism or identity migration. Formal closure deferred (owner, 2026-12-13): the owner-authorized corrected independent verification of CO2-009-A candidate db33b16 (evidence in the preparer's records) cannot be recorded in the objective's sealed ledger by existing mechanisms, so the dashboard shows the original failed verdicts.",
       "depends_on": [
         "CO2-008"
       ],
