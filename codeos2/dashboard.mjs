@@ -426,6 +426,25 @@ function renderEntry(entry, kind, open, repository) {
   const ledger = element("td");
   const details = expandable("Authorization records and verification evidence");
   details.open = open;
+  for (const [field, label] of [["outcome", "Outcome"], ["scope", "Scope"],
+    ["acceptance_conditions", "Success conditions"], ["constraints", "Preserved guarantees"],
+    ["contrasting", "Contrasting outcomes"]]) {
+    if (!(field in entry)) continue;
+    const value = entry[field];
+    details.append(element("strong", label), list(Array.isArray(value) ? value : [value]));
+  }
+  if ("contract" in entry) {
+    const ref = acceptance.state === "integrated" && typeof acceptance.candidate === "string" &&
+      /^[0-9a-f]{40}$/.test(acceptance.candidate) ? acceptance.candidate : "main";
+    const paths = Array.isArray(entry.contract) ? entry.contract : [entry.contract];
+    const contract = element("p");
+    contract.append(element("strong", "Approved contract"));
+    for (const [index, path] of paths.entries()) {
+      contract.append(index ? ", " : " ",
+        repository && typeof path === "string" && relativeFile(path) ? link(path, `${repository}/blob/${ref}/${path}`) : path);
+    }
+    details.append(contract);
+  }
   // The overview exposes entry-level verification, not a verdict per authorization.
   details.append(typeof verification.evidence === "string" && /^https?:\/\/[^\s]+$/i.test(verification.evidence)
     ? link("Entry verification evidence", verification.evidence) : element("p", "No verification evidence link."));

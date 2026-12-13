@@ -225,6 +225,29 @@ def _entry_state(events):
     return verification, acceptance, agent, bool(incidents)
 
 
+def _read_git(*args):
+    try:
+        return subprocess.run(
+            ["git", "--git-dir=.git", "--no-replace-objects", *args],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, encoding="ascii",
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return ""
+
+
+def _main_trees():
+    tip = _read_git("show-ref", "--verify", "--hash", "refs/heads/main")
+    trees = {}
+    if tip:
+        history = _read_git("log", "--first-parent", "--no-show-signature", "--no-notes",
+                            "--format=%T %H", tip, "--")
+        for line in history.splitlines():
+            tree, commit = line.split()
+            trees.setdefault(tree, commit)  # The first match is the newest on main.
+    return trees
+
+
 def _attention(entry, accepted, incident):
     reasons = set()
     for record in entry["authorizations"]:
@@ -331,7 +354,7 @@ def overview():
 
     def add_entry(uid, eid, title, kind, registered=None):
         entry = dict(id=eid, title=title, registered=kind != "unregistered", kind=kind)
-        for field in ("outcome", "acceptance_conditions"):
+        for field in ("outcome", "scope", "acceptance_conditions", "constraints", "contrasting", "contract"):
             if isinstance(registered, dict) and field in registered:
                 entry[field] = registered[field]
         upgrades[uid]["objectives"].append(entry)
@@ -371,6 +394,7 @@ def overview():
                 events.setdefault((target_upgrade, target_entry), []).append(event)
 
     development_order = ("Active", "Paused", "Authorized", "Closed")
+    main_trees = None
     for key, entry in entries.items():
         records = authorizations.get(key, ())
         for journal in records:
@@ -380,13 +404,25 @@ def overview():
             if contract is not None:
                 record["contract"] = contract
         verification, acceptance, agent, incident = _entry_state(sorted(events.get(key, ()), key=lambda e: e[0]))
+        main_match = None
+        if acceptance["state"] == "none" and verification["verdict"] == "pass":
+            candidate = verification["candidate"]
+            tree = _read_git("rev-parse", "--verify", candidate + "^{commit}^{tree}")
+            if tree:
+                if main_trees is None:
+                    main_trees = _main_trees()
+                main_match = main_trees.get(tree)
+                if main_match:
+                    acceptance = dict(state="integrated", candidate=main_match,
+                                      source="Protected main, same tree as " + candidate[:12], ts=None)
         development = min((j["development"] for j in records), key=development_order.index,
                           default="Under another authorization" if verification["verdict"] != "none" else "Not started")
         entry["title"] = entry["title"] or entry["id"]
         entry.update(development=development, verification=verification, acceptance=acceptance, agent=agent,
                      authorizations=[j["result"] for j in records])
         upgrade = upgrades[key[0]]
-        upgrade["attention"].extend(_attention(entry, upgrade["acceptance"] == "accepted", incident))
+        accepted = upgrade["acceptance"] == "accepted" or main_match is not None
+        upgrade["attention"].extend(_attention(entry, accepted, incident))
 
     for upgrade in upgrades.values():
         upgrade["title"] = upgrade["title"] or upgrade["id"]
