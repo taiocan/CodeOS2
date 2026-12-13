@@ -34,9 +34,17 @@ def worker(root, path, step, *arguments):
     if step == "verify":
         mode, candidate = arguments
         feedback = verify(objective, mode, candidate, objective.seconds, awake=verification_guest)
-        print(feedback[-4000:] if feedback else
-              (objective.path / "evidence" / candidate / f"{mode}.log").read_text().rstrip())
+        if feedback:
+            print(feedback[:4000] if mode == "all" else feedback[-4000:])
+        elif mode == "all":
+            print("Verification result: pass")
+            if objective.omission:
+                print("Guest checks not applicable: " + objective.omission["justification"])
+        else:
+            print((objective.path / "evidence" / candidate / f"{mode}.log").read_text().rstrip())
         return int(feedback is not None)
+    if step == "run":
+        require(not objective.verification_candidate, "Cannot run under a verification authorization")
     with guest_lock(objective):
         if step == "run":
             with directory(objective.checkout):
@@ -57,7 +65,7 @@ def main():
         if step == "run":
             command.add_argument("--resume", action="store_true")
         if step == "verify":
-            command.add_argument("mode", choices=("offline", "guest"))
+            command.add_argument("mode", choices=("offline", "guest", "all"))
             command.add_argument("candidate", metavar="CANDIDATE")
     args = parser.parse_args()
     root = Path.cwd()
@@ -72,6 +80,8 @@ def main():
         if args.step == "close":
             objective.close()
             return 0
+        if args.step == "run":
+            require(not objective.verification_candidate, "Cannot run under a verification authorization")
         arguments = ([args.mode, sha(args.candidate)] if args.step == "verify" else
                      ["--resume"] if args.step == "run" and args.resume else [])
         # Use the maintainer's mechanism, not code from the baseline or candidate.

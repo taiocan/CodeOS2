@@ -218,9 +218,10 @@ function renderEntry(entry, kind, open, repository) {
   details.append(typeof verification.evidence === "string" && /^https?:\/\/[^\s]+$/i.test(verification.evidence)
     ? link("Entry verification evidence", verification.evidence) : element("p", "No verification evidence link."));
   for (const [index, authorization] of entry.authorizations.entries()) {
-    const label = `Authorization ${index + 1}`;
+    const verification = authorization.purpose === "verification";
+    const label = `Authorization ${index + 1}${verification ? " · Verification" : ""}`;
     const record = element("div", undefined, "record");
-    if (entry.authorizations.length > 1) record.append(element("small", label));
+    if (verification || entry.authorizations.length > 1) record.append(element("small", label));
     const [[, spend], [, reserved], [, active]] = resources(authorization);
     record.append(element("div", `Spend ${spend} · limit ${cost(authorization.limit_usd)}`),
       element("div", `Reserved cost ${reserved}`),
@@ -249,7 +250,7 @@ function portfolioStatus(upgrade, records, active) {
   if (upgrade.disposition === "superseded") return `Superseded by ${upgrade.superseded_by}`;
   if (upgrade.disposition === "deferred") return "Deferred";
   if (upgrade.acceptance === "accepted") return "Accepted";
-  if (records.length || upgrade.objectives.some(({verification}) => ["pass", "fail"].includes(verification.verdict))) {
+  if (records.length || upgrade.objectives.some(({verification}) => ["pass", "fail", "inconclusive"].includes(verification.verdict))) {
     return "Inactive";
   }
   return upgrade.registered ? "Planned" : "Unregistered";

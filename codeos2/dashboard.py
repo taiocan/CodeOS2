@@ -104,7 +104,7 @@ def _activity(rows, now):
 
 def _read_journal(path, relative, now, warn):
     events = []
-    authorization = previous = None
+    authorization = opening = previous = None
     reserved = 0
     started = spend = active = None
     open_interval = has_intervals = bad_event = False
@@ -124,6 +124,8 @@ def _read_journal(path, relative, now, warn):
                         and _name(body.get("upgrade"))):
                     if authorization is None or ts >= authorization[0]:
                         authorization = ts, body
+                    if body["authorization"] == "open" and (opening is None or ts >= opening[0]):
+                        opening = ts, body
                     if "previous" in body and (previous is None or ts >= previous[0]):
                         previous = ts, body["previous"]
             if authorization is not None:
@@ -150,6 +152,8 @@ def _read_journal(path, relative, now, warn):
     result = dict(journal=relative, state=body["authorization"], limit_usd=body.get("limit_usd"),
                   limit_seconds=body.get("limit_seconds"), spent_usd=(spend - reserved) / 1e6 if _number(spend) else None,
                   reserved_usd=reserved / 1e6, active_seconds=active, history=None)
+    if opening and _name(opening[1].get("purpose")):
+        result["purpose"] = opening[1]["purpose"]
     return dict(entry=entry, ts=ts, title=body.get("title"), previous=previous[1] if previous else None,
                 started=started if _number(started) else None, result=result, events=events,
                 live=open_interval and result["state"] == "open",
@@ -179,6 +183,7 @@ def _entry_state(events):
     verification = dict(verdict="none", candidate=None, source=None, evidence=None, ts=None)
     acceptance = dict(state="none", candidate=None, source=None, ts=None)
     verdicts, acceptances, incidents = {}, [], set()
+    conclusive = None
     agent = None
     for ts, layer, body in events:
         source, candidate = body.get("source"), body.get("candidate")
@@ -194,7 +199,24 @@ def _entry_state(events):
                 or not re.fullmatch(r"[0-9a-f]{40}", candidate)):
             continue
         verdict = body.get("verdict")
-        if verdict not in ("pass", "fail"):
+        if source == "Independent verification":
+            environment = body.get("environment")
+            runtimes = environment.get("runtimes") if isinstance(environment, dict) else None
+            if not isinstance(environment, dict) or not _name(environment.get("mode")) or not runtimes:
+                continue
+            if isinstance(runtimes, dict):
+                if not all(_name(key) and _name(value) for key, value in runtimes.items()):
+                    continue
+            elif not isinstance(runtimes, list) or not all(map(_name, runtimes)):
+                continue
+            if (verdict not in ("pass", "fail", "inconclusive") or not _name(body.get("checks"))
+                    or status != {"pass": "Verified", "fail": "Rejected", "inconclusive": "Inconclusive"}[verdict]
+                    or ("corrects" in body and not (isinstance(body["corrects"], list)
+                                                    and body["corrects"] and all(map(_name, body["corrects"]))))
+                    or not all(isinstance(body.get(key), str) and re.fullmatch(pattern, body[key])
+                               for key, pattern in (("baseline", r"[0-9a-f]{40}"), ("evidence", r"[0-9a-f]{64}")))):
+                continue
+        elif verdict not in ("pass", "fail", "inconclusive"):
             verdict = None
             if ((source == "Host verifier" and status == "Locally verified") or
                     (source == "GitHub Actions" and status == "Independently verified")):
@@ -202,7 +224,9 @@ def _entry_state(events):
             elif source == "GitHub Actions" and status == "Rejected by hosted verification":
                 verdict = "fail"
         if verdict:
-            verdicts[candidate] = verdict
+            if verdict != "inconclusive":
+                verdicts[candidate] = verdict
+                conclusive = (verdict, candidate)
             verification = dict(verdict=verdict, candidate=candidate, source=source, evidence=body.get("evidence"), ts=ts)
         if (source == "GitHub main" and status == "Integrated") or (
                 source == "Owner" and body.get("acceptance") == "working baseline"):
@@ -212,7 +236,7 @@ def _entry_state(events):
         if verdicts.get(accepted["candidate"]) == "pass" and (
                 acceptance["state"] != "integrated" or accepted["state"] == "integrated"):
             acceptance = accepted
-    return verification, acceptance, agent, bool(incidents)
+    return verification, acceptance, agent, bool(incidents), conclusive
 
 
 def _read_git(*args):
@@ -446,10 +470,11 @@ def overview():
             contract = _contract(root, record["journal"])
             if contract is not None:
                 record["contract"] = contract
-        verification, acceptance, agent, incident = _entry_state(sorted(events.get(key, ()), key=lambda e: e[0]))
+        verification, acceptance, agent, incident, conclusive = _entry_state(
+            sorted(events.get(key, ()), key=lambda e: e[0]))
         main_match = None
-        if acceptance["state"] == "none" and verification["verdict"] == "pass":
-            candidate = verification["candidate"]
+        if acceptance["state"] == "none" and conclusive and conclusive[0] == "pass":
+            candidate = conclusive[1]
             tree = _read_git("rev-parse", "--verify", candidate + "^{commit}^{tree}")
             if tree:
                 if main_trees is None:

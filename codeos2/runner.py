@@ -5,9 +5,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 import re
 import shlex
+from shutil import copyfile
 import signal
 import subprocess
 import time
@@ -15,7 +16,7 @@ from contextlib import ExitStack
 from threading import Thread
 from uuid import uuid4
 
-from . import hosted
+from . import hosted, verification
 from .accept import call, git, inspect, require
 from .budget import CAP, SECONDS, ledger, snapshot
 from .dashboard import ensure_dashboard
@@ -452,6 +453,7 @@ def run_framework(args, path, contract, checkpoint, activity, prepare_model, clo
                         else verify_local(verifier, mode, candidate, timeout))
 
             feedback = verify("offline", SECONDS)
+            guest = feedback is None and not (objective and objective.omission)
             if feedback is None:
                 if objective and objective.omission:
                     feedback = verify("guest", SECONDS)
@@ -463,15 +465,31 @@ def run_framework(args, path, contract, checkpoint, activity, prepare_model, clo
                         feedback = verify("guest", remaining_time())
                     finally:
                         activity.suspend()
+            if objective:
+                evidence = objective.path / "evidence" / candidate
+                environment = objective.verification_environment(guest=guest, mode="local")
+            else:
+                evidence = Path(identity.get("project", ".")) / ".codeos2/evidence" / candidate
+                environment = {"mode": "local", "runtimes": {"bash": "host"}}
+                if guest:
+                    environment["runtimes"]["guest"] = identity.get("vm") or getattr(args, "vm", None) or "guest"
+            evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
+            attempt = Path(mkdtemp(prefix="local-", dir=evidence))
+            if objective:
+                # Preserve the logs before subsequent checks can replace them.
+                for log in evidence.glob("*.log"):
+                    if guest or not log.name.startswith("guest"):
+                        copyfile(log, attempt / log.name)
+            outcome = "pass" if feedback is None else "fail"
+            (attempt / "result.log").write_text(f"{outcome}: {feedback or ''}\n")
+            verification.record_result(candidate, outcome, baseline=base, checks=identity.get("verifier_digest"),
+                                       environment=environment, evidence_directory=attempt)
             if feedback is None:
                 git("update-ref", f"refs/heads/candidates/{candidate}", candidate)
-                record("trust", source="Host verifier", status="Locally verified", candidate=candidate)
                 session.update(outcome="verified", candidate=candidate)
                 session.pop("verification")
                 save_session(path, session)
                 return
-            record("trust", source="Host verifier", status="Rejected by local verification",
-                   candidate=candidate, verdict="fail")
         session.pop("verification", None)
         session.pop("turn_finished", None)
         session["feedback"] = feedback or "The verifier rejected the candidate without standard output."

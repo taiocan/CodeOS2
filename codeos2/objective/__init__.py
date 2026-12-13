@@ -8,11 +8,13 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import time
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 from .. import __file__ as package_file
 from ..accept import call, require, sha
-from ..budget import _active_seconds, ledger
+from ..budget import _active_seconds, ledger, reconcile_interval
 from ..journal import record
 from ..relay import MODELS
 
@@ -114,7 +116,8 @@ class Objective:
         self.key = self.root / ".codeos2/ubuntu/pilot-key"
 
     def git(self, *args, checkout=False):
-        return call("git", "-C", str(self.checkout if checkout else self.root), *args, env=helper_environment())
+        return call("git", "-C", str(self.checkout if checkout else self.root),
+                    "--no-replace-objects", *args, env=helper_environment())
 
     def inputs(self):
         require(self.checks.is_dir() and not self.checks.is_symlink(), "Expected a checks directory")
@@ -173,6 +176,15 @@ class Objective:
         require(isinstance(scopes, list) and scopes and all(
             text(s) and not {"", ".", ".."}.intersection(s.removesuffix("/").split("/")) and "\0" not in s
             for s in scopes), "Invalid framework scope")
+        self.verification_candidate = None
+        if "verification" in c:
+            verification = c["verification"]
+            require(isinstance(verification, dict) and text(verification.get("candidate")),
+                    "Verification authorization needs a candidate SHA")
+            self.verification_candidate = sha(verification["candidate"])
+        if "corrects" in c:
+            require(isinstance(c["corrects"], list) and c["corrects"] and all(map(text, c["corrects"])),
+                    "Expected a non-empty list of corrected verdicts and their checks")
         self.omission = c.get("guest_checks") if "guest_checks" in c else None
         if "guest_checks" in c:
             require(isinstance(self.omission, dict) and self.omission.get("omit") is True
@@ -209,10 +221,21 @@ class Objective:
         require(not self.db.exists(), "Objective already has a ledger")
         previous = previous_totals(self.previous)
         remote = self.git("ls-remote", "--exit-code", "origin", "refs/heads/main")
-        self.base = sha(remote.split()[0])
-        self.git("fetch", "--no-write-fetch-head", "origin", self.base)
+        protected = sha(remote.split()[0])
+        self.git("fetch", "--no-write-fetch-head", "origin", protected)
+        self.base = protected
+        purpose = {}
+        if self.verification_candidate:
+            candidate = self.verification_candidate
+            require(self.git("cat-file", "-t", candidate) == "commit", "Verification candidate must be a commit")
+            parents = self.git("rev-list", "--parents", "-n1", candidate).split()
+            require(len(parents) > 1, "Verification candidate must have a first parent")
+            self.base = sha(parents[1])
+            require(self.base in self.git("rev-list", "--first-parent", protected).splitlines(),
+                    "Candidate's first parent is not on the first-parent history of protected main")
+            purpose = {"purpose": "verification", "candidate": candidate}
         self.validate_omission()
-        spec = json.loads(self.git("show", f"{self.base}:spec/project.json"))
+        spec = json.loads(self.git("show", f"{protected}:spec/project.json"))
         matches = [(upgrade["id"], objective["title"]) for upgrade in spec["upgrades"]
                    for objective in upgrade.get("objectives", []) if objective["id"] == self.contract["objective"]]
         require(len(matches) == 1, "Objective not registered at protected main")
@@ -224,7 +247,8 @@ class Objective:
             branch = f"codeos2/objective-{self.identity}"
         self.git("worktree", "add", "-b", branch, str(self.checkout), self.base)
         self.state.mkdir(mode=0o700)
-        (self.state / "live-approved-base").write_text(self.base + "\n")
+        if not self.verification_candidate:
+            (self.state / "live-approved-base").write_text(self.base + "\n")
         (self.state / "guest").symlink_to(self.guest, target_is_directory=True)
         with directory(self.checkout):
             ledger(initialize=True, durable=True)
@@ -233,7 +257,7 @@ class Objective:
                    limit_usd=self.contract["authorization"]["limit_usd"], limit_seconds=self.seconds,
                    baseline=self.base, pins=self.digest, previous=previous, model=self.model,
                    intent=self.contract["intent"], checks=", ".join(self.contract["checks"]),
-                   **({"guest_checks": self.omission} if self.omission else {}))
+                   **purpose, **({"guest_checks": self.omission} if self.omission else {}))
 
     def close(self):
         with journal(self.db) as db:
@@ -251,6 +275,30 @@ class Objective:
         return {**os.environ, "CODEOS2_BUDGET_CAP": str(self.cap), "CODEOS2_ACTIVE_SECONDS": str(self.seconds),
                 "CODEOS2_MODEL": self.model, "CODEOS2_OUTPUT_TOKEN_CAP": str(output),
                 "CODEOS2_REQUEST_COST_CAP": str(request)}
+
+    @contextmanager
+    def verification_time(self):
+        with journal(self.db) as db:
+            settled(db)
+            remaining = self.seconds - _active_seconds(db)
+        if remaining <= 0:
+            yield 0
+            return
+        operation = uuid4().hex
+        started = time.time()
+        with directory(self.checkout):
+            reconcile_interval(operation + ":start", operation, started, None)
+        try:
+            yield max(0, remaining - (time.time() - started))
+        finally:
+            with directory(self.checkout):
+                reconcile_interval(operation + ":stop", operation, started, time.time())
+
+    def verification_environment(self, *, guest, mode="all"):
+        from .verify import FRAMEWORK_RUNTIME, NODE_RUNTIME
+
+        return {"mode": mode, "runtimes": {"python": FRAMEWORK_RUNTIME, "node": NODE_RUNTIME,
+                                            **({"guest": VM} if guest else {})}}
 
     def verify_feedback(self, mode, candidate, timeout):
         from .verify import verify

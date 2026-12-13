@@ -4,19 +4,20 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 import time
 
+from .. import verification
 from ..accept import FRAMEWORK_RUNTIME, require, sha
 from ..runner import stop_process
-from . import helper_environment
+from . import directory, helper_environment
 
 NODE_RUNTIME = "node@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31"
 
 
-def tree(objective, commit, *paths):
-    raw = subprocess.check_output(["git", "-C", str(objective.checkout), "ls-tree", "-rz", commit,
-                                   "--", *paths], timeout=30, env=helper_environment())
+def tree(objective, commit, *paths, timeout=30):
+    raw = subprocess.check_output(["git", "-C", str(objective.checkout), "--no-replace-objects", "ls-tree", "-rz", commit,
+                                   "--", *paths], timeout=timeout, env=helper_environment())
     for line in raw.split(b"\0"):
         if line:
             header, name = line.split(b"\t", 1)
@@ -24,26 +25,33 @@ def tree(objective, commit, *paths):
             yield os.fsdecode(name), mode, oid
 
 
-def export(objective, commit, target, *paths):
+def export(objective, commit, target, *paths, remaining):
     target.mkdir()
     size = 0
-    for name, mode, oid in tree(objective, commit, *paths):
+    command = ["git", "-C", str(objective.checkout), "--no-replace-objects", "cat-file"]
+    for name, mode, oid in tree(objective, commit, *paths, timeout=min(30, remaining())):
         require(mode in ("100644", "100755"), f"Only ordinary files may be exported: {name}")
         path = target / name
         require(path.resolve().is_relative_to(target.resolve()), "Invalid tree path")
-        size += int(objective.git("cat-file", "-s", oid))
+        size += int(subprocess.check_output([*command, "-s", oid], timeout=min(30, remaining()),
+                                            env=helper_environment()))
         require(size <= 32_000_000, "Tree exceeds verification size limit")
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as output:
-            subprocess.run(["git", "-C", str(objective.root), "cat-file", "blob", oid],
-                           stdout=output, timeout=30, check=True, env=helper_environment())
+            subprocess.run([*command, "blob", oid], stdout=output, timeout=min(30, remaining()),
+                           check=True, env=helper_environment())
         path.chmod(int(mode[-3:], 8))
 
 
 def admission(objective, candidate):
+    if objective.verification_candidate:
+        require(candidate == objective.verification_candidate, "Candidate differs from the verification authorization")
+        if not objective.omission:
+            return
     base = objective.base
-    require(objective.git("rev-list", "--parents", "-n1", candidate) == f"{candidate} {base}",
-            "Candidate must be a direct child of the opened baseline")
+    if not objective.verification_candidate:
+        require(objective.git("rev-list", "--parents", "-n1", candidate) == f"{candidate} {base}",
+                "Candidate must be a direct child of the opened baseline")
     old = {name: (mode, oid) for name, mode, oid in tree(objective, base)}
     new = {name: (mode, oid) for name, mode, oid in tree(objective, candidate)}
     denied = []
@@ -63,9 +71,19 @@ def admission(objective, candidate):
     require(old != new, "No candidate changes")
 
 
+class CheckFailure(ValueError):
+    """A check ran and reported nonconformance."""
+
+
 class Sandbox:
     def __init__(self, root, timeout):
         self.root, self.deadline = root, time.monotonic() + timeout
+
+    def remaining(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("Verification deadline exhausted")
+        return left
 
     def run(self, runtime, mounts, workdir, env, command, log, *, user=None):
         cid = self.root / "cid"
@@ -82,11 +100,10 @@ class Sandbox:
             arguments += ["-e", f"{key}={value}"]
         try:
             with log.open("wb") as output:
-                left = self.deadline - time.monotonic()
-                if left <= 0:
-                    raise TimeoutError("Verification deadline exhausted")
-                result = subprocess.run([*arguments, runtime, *command], timeout=left, stdout=output,
+                result = subprocess.run([*arguments, runtime, *command], timeout=self.remaining(), stdout=output,
                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=helper_environment())
+            require(0 <= result.returncode < 125,
+                    f"Verification container could not complete (exit {result.returncode}; see {log.name})")
             return result.returncode == 0
         finally:
             if cid.is_file():
@@ -97,10 +114,11 @@ class Sandbox:
 PYTHON = ["python", "-B", "-m", "unittest", "discover", "-v", "-s"]
 
 
-def offline(objective, candidate, box, evidence):
+def offline(objective, candidate, box, evidence, *, require_checks=False):
+    box.remaining()
     baseline, proposed, checks = [box.root / name for name in ("baseline", "candidate", "checks")]
-    export(objective, objective.base, baseline)
-    export(objective, candidate, proposed)
+    export(objective, objective.base, baseline, remaining=box.remaining)
+    export(objective, candidate, proposed, remaining=box.remaining)
     checks.mkdir()
     for file in objective.inputs()[1:]:
         target = checks / file.relative_to(objective.checks)
@@ -108,8 +126,11 @@ def offline(objective, candidate, box, evidence):
         shutil.copy(file, target)
     mounts = [(baseline, "/baseline"), (proposed, "/candidate")]
     failures = []
+    suites = 0
 
     def suite(label, runtime, workdir, env, command):
+        nonlocal suites
+        suites += 1
         log = evidence / f"{label}.log"
         suite_mounts = mounts + ([(checks, "/checks")] if label.startswith("objective-") else [])
         if not box.run(runtime, suite_mounts, workdir, env, command, log, user="65534:65534"):
@@ -133,8 +154,9 @@ def offline(objective, candidate, box, evidence):
         if node_tests:
             suite(f"{label}-node", NODE_RUNTIME, workdir, {"MODULE": "/candidate/codeos2/dashboard.mjs"},
                   ["node", "--test", *(str(Path(remote) / p.relative_to(local)) for p in node_tests)])
+    require(not require_checks or suites, "No offline checks found")
     if failures:
-        raise ValueError("\n".join(failures))
+        raise CheckFailure("\n".join(failures))
 
 
 PROXY = """import os, socket, threading
@@ -188,38 +210,125 @@ def forwarded(objective, root):
         stop_process(process)
 
 
-def guest_checks(objective, candidate, box, evidence):
+def guest_checks(objective, candidate, box, evidence, *, baseline_first=False):
+    box.remaining()
     baseline, proposed = box.root / "baseline", box.root / "candidate"
-    export(objective, objective.base, baseline, "tests/guest")
-    export(objective, candidate, proposed, "codeos2")
+    export(objective, objective.base, baseline, "tests/guest", remaining=box.remaining)
     require(any((baseline / "tests/guest").glob("test_*.py")), "Opening baseline has no guest tests")
-    with forwarded(objective, box.root) as mounts:
+    uid, gid = os.getuid(), os.getgid()
+    passwd = box.root / "passwd"
+    passwd.write_text(f"pilot:x:{uid}:{gid}:Guest verifier:/tmp:/bin/sh\n")
+    with forwarded(objective, box.root) as ssh_mounts:
+        mounts = [(baseline, "/baseline"), (passwd, "/etc/passwd"), *ssh_mounts]
+        command = [*PYTHON, "/baseline/tests/guest"]
+        user = f"{uid}:{gid}"
+        env = {"PYTHONPATH": "/candidate"}
+        if baseline_first:
+            reference = box.root / "reference"
+            export(objective, objective.base, reference, "codeos2", remaining=box.remaining)
+            log = evidence / "guest-baseline-python.log"
+            require(box.run(FRAMEWORK_RUNTIME, [*mounts, (reference, "/candidate")], "/baseline", env,
+                            command, log, user=user), "Baseline guest checks failed (see " + log.name + ")")
+        export(objective, candidate, proposed, "codeos2", remaining=box.remaining)
+        mounts.append((proposed, "/candidate"))
         log = evidence / "guest-python.log"
-        require(box.run(FRAMEWORK_RUNTIME, [(baseline, "/baseline"), (proposed, "/candidate"), *mounts], "/baseline",
-                        {"PYTHONPATH": "/candidate"}, [*PYTHON, "/baseline/tests/guest"], log),
-                "Guest checks failed (see guest-python.log)")
+        if not box.run(FRAMEWORK_RUNTIME, mounts, "/baseline", env, command, log, user=user):
+            raise CheckFailure(f"Guest checks failed (see {log.name})")
+        if baseline_first:
+            # Run added guest acceptance tests only on the candidate. Modified or
+            # deleted tests cannot replace the protected suite above.
+            extra = [Path(name) for name, _, _ in tree(objective, candidate, "tests/guest",
+                                                       timeout=min(30, box.remaining()))
+                     if Path(name).match("test_*.py") and not (baseline / name).exists()]
+            if extra:
+                additions = box.root / "additions"
+                export(objective, candidate, additions, "tests/guest", remaining=box.remaining)
+                mounts.append((additions, "/additions"))
+                for index, path in enumerate(sorted(extra)):
+                    log = evidence / f"guest-added-python-{index}.log"
+                    command = [*PYTHON, f"/additions/{path.parent}", "-p", path.name]
+                    if not box.run(FRAMEWORK_RUNTIME, mounts, "/baseline", env, command, log, user=user):
+                        raise CheckFailure(f"Guest checks failed (see {log.name})")
+
+
+def run_guest(objective, candidate, timeout, awake, evidence, *, baseline_first=False):
+    with TemporaryDirectory(prefix="co2-", dir="/tmp") as tmp:
+        box = Sandbox(Path(tmp), timeout)
+        if awake:
+            with awake() as remaining:
+                box.deadline = min(box.deadline, time.monotonic() + remaining)
+                guest_checks(objective, candidate, box, evidence, baseline_first=baseline_first)
+        else:
+            guest_checks(objective, candidate, box, evidence, baseline_first=baseline_first)
+
+
+def verify_all(objective, candidate, timeout, awake, evidence):
+    deadline = time.monotonic() + timeout
+    failures = []
+    invalid = []
+    notes = []
+
+    def check(run):
+        try:
+            run()
+        except CheckFailure as error:
+            failures.append(str(error))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            invalid.append(str(error))
+
+    def run_offline():
+        with TemporaryDirectory(prefix="co2-", dir="/tmp") as tmp:
+            offline(objective, candidate, Sandbox(Path(tmp), deadline - time.monotonic()), evidence, require_checks=True)
+
+    check(run_offline)
+    if objective.omission:
+        notes.append("Guest checks not applicable: " + objective.omission["justification"])
+    elif time.monotonic() < deadline:
+        check(lambda: run_guest(objective, candidate, deadline - time.monotonic(), awake, evidence,
+                                baseline_first=True))
+    else:
+        invalid.append("Verification deadline exhausted before guest checks")
+
+    outcome = "inconclusive" if invalid else "fail" if failures else "pass"
+    result = "\n".join([f"Verification result: {outcome}", *invalid, *failures, *notes])
+    (evidence / "all.log").write_text(result + "\n")
+    with directory(objective.checkout):
+        verification.record_result(candidate, outcome, baseline=objective.base, checks=objective.digest,
+                                   environment=objective.verification_environment(guest=not objective.omission),
+                                   evidence_directory=evidence, corrects=objective.contract.get("corrects"))
+    return result if outcome != "pass" else None
 
 
 def verify(objective, mode, candidate, timeout, awake=None):
     require(sha(candidate) == candidate, "Use the full candidate commit SHA")
+    if mode == "all":
+        admission(objective, candidate)
     evidence = objective.path / "evidence" / candidate
     evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if mode == "all":
+        # Keep each recorded attempt intact, including after retries or legacy checks.
+        attempt = Path(mkdtemp(prefix="all-", dir=evidence))
+        with objective.verification_time() as remaining:
+            return verify_all(objective, candidate, min(timeout, remaining), awake, attempt)
+    if objective.verification_candidate:
+        with objective.verification_time() as remaining:
+            return verify_mode(objective, mode, candidate, min(timeout, remaining), awake, evidence)
+    return verify_mode(objective, mode, candidate, timeout, awake, evidence)
+
+
+def verify_mode(objective, mode, candidate, timeout, awake, evidence):
     try:
+        require(timeout > 0, "Verification deadline exhausted")
         admission(objective, candidate)
         if mode == "guest" and objective.omission:
             result = "Guest checks not applicable\n" + objective.omission["justification"]
-        else:
+        elif mode == "offline":
             with TemporaryDirectory(prefix="co2-", dir="/tmp") as tmp:
-                box = Sandbox(Path(tmp), timeout)
-                if mode == "offline":
-                    offline(objective, candidate, box, evidence)
-                elif awake:
-                    with awake() as remaining:
-                        box.deadline = min(box.deadline, time.monotonic() + remaining)
-                        guest_checks(objective, candidate, box, evidence)
-                else:
-                    guest_checks(objective, candidate, box, evidence)
-            result = f"{mode.capitalize()} checks passed"
+                offline(objective, candidate, Sandbox(Path(tmp), timeout), evidence)
+            result = "Offline checks passed"
+        else:
+            run_guest(objective, candidate, timeout, awake, evidence)
+            result = "Guest checks passed"
     except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as error:
         result = str(error)
         (evidence / f"{mode}.log").write_text(result + "\n")
