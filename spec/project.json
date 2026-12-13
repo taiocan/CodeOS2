@@ -479,7 +479,25 @@
             "CO2-006-A"
           ]
         }
-      ]
+      ],
+      "acceptance": {
+        "status": "accepted",
+        "objectives": {
+          "CO2-006-A": "ea261cc: codeos2/architecture.json and tests/test_architecture.py (passes on main; fails on a forbidden import, an undeclared module and a premature exception removal); 16 tests migrated, the duplicate allowed-imports test superseded; 3 missed host and guest tests migrated in 9cd60c7.",
+          "CO2-006-B": "FreeHand candidate 16e53f2 (round 0), transplanted unchanged as 0911765 onto 9cd60c7 and integrated with identical tree by the signed commit after this chain's first step. Objective mechanism offline: protected 169 + host 7, candidate 172, page 21, independence 3/3. Real guest (proven per-objective verifier, linked charged ledger): baseline 9cd60c7 10/10, then 0911765 10/10."
+        },
+        "demonstrated": [
+          "One authoritative, mechanically enforced architecture definition of the codeos2 package.",
+          "codeos2.journal owns the journal; every trusted writer records with codeos2/dashboard.py absent; the runner's viewer start is the one approved dependency on the dashboard.",
+          "Behaviour, data, schema and accounting unchanged: all protected suites, including host and real-guest, pass."
+        ],
+        "limitations": [
+          "accept.py still supplies shared helpers and runner.py still starts the viewer: both out of scope.",
+          "The shared objective mechanism cannot verify on the real guest (uid defect, recorded); real-guest evidence came from the per-objective verifier, as authorized.",
+          "Preparation missed three host and guest tests (about 40 minutes, one extra signing cycle) and cited an older guest run instead of the recorded guest defect.",
+          "Guest clearing failed before the verification runs (tar error in the guest); baseline and candidate ran under the same uncleared guest state."
+        ]
+      }
     },
     {
       "id": "CO2-007",
