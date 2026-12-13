@@ -94,7 +94,8 @@ test("the current objective shows its outcome, success conditions and remaining 
 test("only active upgrades are expanded; history stays one click away", () => {
   const register = query("#upgrades").visible;
   assert.ok(register.includes("Old work"), "The active upgrade shows its entries");
-  assert.match(register, /Other upgrades: ABC-1 · Accepted/);
+  // CO2-009 (owner-approved 2026-12-13) replaced the "Other upgrades" group with one portfolio matrix.
+  assert.ok(register.includes("ABC-1"), "Accepted history keeps its row");
   assert.ok(!register.includes("A plain accepted upgrade."), "Accepted history is collapsed");
   assert.ok(article("ABC-1").visible.includes("A plain accepted upgrade."), "and preserved complete");
 });

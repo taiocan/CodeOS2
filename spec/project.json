@@ -133,7 +133,11 @@
           "outcome": "Live VS Code Start, deliberate interruption and terminal Resume preserved the session, baseline and cumulative ledger. The accepted product remained unchanged."
         },
         "residual_limitation": "An intentional empty diff produces the generic No usable candidate patch diagnostic. The checkpoint and native result establish the no-change handoff."
-      }
+      },
+      "core_capabilities": [
+        "visual-engineering",
+        "product-delivery"
+      ]
     },
     {
       "id": "CO2-001A",
@@ -229,7 +233,10 @@
           "Promotion-time checking depends on GitHub's repository activity record; a missing record blocks progress.",
           "Claude Code's own model use is not metered by a CodeOS2 ledger."
         ]
-      }
+      },
+      "core_capabilities": [
+        "product-delivery"
+      ]
     },
     {
       "id": "CO2-002",
@@ -314,6 +321,9 @@
             "CO2-002-A"
           ]
         }
+      ],
+      "core_capabilities": [
+        "visual-engineering"
       ]
     },
     {
@@ -415,7 +425,11 @@
           "Framework contracts stay host-local under .codeos2; product runs still show a redundant 'Contract unavailable' authorization line beside the approved contract link.",
           "Engineering time is the preparer's clock; Claude Code's own model use is not metered."
         ]
-      }
+      },
+      "core_capabilities": [
+        "visual-engineering",
+        "semantic-invariance"
+      ]
     },
     {
       "id": "CO2-006",
@@ -429,7 +443,11 @@
       "depends_on": [
         "CO2-003"
       ],
-      "constraints": "Deferred by the owner on 2026-12-13: Engineering Portfolio Observability (CO2-009) takes priority. The intent is retained, not retired."
+      "constraints": "Deferred by the owner on 2026-12-13: Engineering Portfolio Observability (CO2-009) takes priority. The intent is retained, not retired.",
+      "core_capabilities": [
+        "atomic-architecture"
+      ],
+      "disposition": "deferred"
     },
     {
       "id": "CO2-007",
@@ -441,6 +459,9 @@
       ],
       "depends_on": [
         "CO2-006"
+      ],
+      "core_capabilities": [
+        "product-delivery"
       ]
     },
     {
@@ -457,7 +478,13 @@
       "constraints": "Deferred: registration does not authorize implementation. Complete CO2-003-C and close CO2-003 before activating this upgrade. Before activation, apply independent subtractive review and comparative engineering to the supplied EDC. Preserve the original parent EDC and its obligations. Do not introduce a generalized obligation management engine, parallel registry, identity service or additional lifecycle. Preserve all approved EDC outcomes unless their meaning is explicitly revised with owner authorization.",
       "depends_on": [
         "CO2-003"
-      ]
+      ],
+      "core_capabilities": [
+        "visual-engineering",
+        "semantic-invariance",
+        "engineering-intelligence-sovereignty"
+      ],
+      "disposition": "deferred"
     },
     {
       "id": "CO2-009",
@@ -471,9 +498,42 @@
         "O5 Authoritative navigation"
       ],
       "edc": "spec/edc/CO2-009.md",
-      "constraints": "Next strategic priority (owner, 2026-12-13). Registration does not authorize implementation: a consolidated realization proposal is approved first. The supplied EDC is preserved until any semantic change is explicitly approved.",
+      "constraints": "Dependency on CO2-008 narrowed (owner, 2026-12-13) to what the portfolio needs, all provided by existing mechanisms: registration in spec/project.json through signed documentation steps, permanent CO2 identifiers, the verbatim EDC under spec/edc/, objectives as the one subordinate level, depends_on references. CO2-008 acceptance is not claimed. No additional registry, dashboard page, status store, resource accounting mechanism or identity migration.",
       "depends_on": [
         "CO2-008"
+      ],
+      "core_capabilities": [
+        "visual-engineering",
+        "semantic-invariance",
+        "engineering-intelligence-sovereignty"
+      ],
+      "edc_revisions": [
+        "2026-12-13, owner-authorized: the portfolio uses the five canonical core capabilities of the Strategic Foundation (spec/project.json) as its capability columns instead of the six listed in O1, O2 and AC1. The EDC text is unchanged."
+      ],
+      "objectives": [
+        {
+          "id": "CO2-009-A",
+          "title": "Portfolio matrix",
+          "outcome": "One compact portfolio matrix replaces the upgrade panels and the pilot view: every registered upgrade once, the five canonical capability columns, derived status with markers that cannot be hidden, recorded cost and agent time, semantic fidelity shown as not assessed, and drill-down to all existing engineering detail.",
+          "scope": [
+            "codeos2/dashboard.py, codeos2/dashboard.mjs, codeos2/dashboard.html and new tests",
+            "Capability associations, dispositions and references read from spec/project.json"
+          ],
+          "acceptance_conditions": [
+            "Independent overview and page checks pass with all protected checks.",
+            "An accepted upgrade with an unintegrated objective, failed verification, changed history or partial resources never reads as a clean success.",
+            "Unassessed and absent capability associations, and missing and undefined references, stay distinct.",
+            "Actual browser screenshots at 1600 and 390 px are reviewed and accepted by the owner."
+          ],
+          "constraints": "Read-only projection; no new state, served paths, write paths, pages, status store, assessment mechanism, resource accounting or identity migration. Two protected page assertions that encoded the replaced panels group and pilot view are retired under owner authority in the preparation step. $3 model expenditure, 1,200 s active execution, 120 minutes total engineering, one repair round for implementation defects only, no renewal.",
+          "contrasting": [
+            "Main before the change: every new overview and page check fails on the missing portfolio (the pilot view and the Other upgrades group are still shown).",
+            "Fixtures include an accepted upgrade with an unintegrated objective, a failed verdict with changed history and unknown spend, deferred and superseded upgrades, a missing EDC file, and unassessed versus empty associations."
+          ],
+          "depends_on": [
+            "CO2-003-C"
+          ]
+        }
       ]
     }
   ],
