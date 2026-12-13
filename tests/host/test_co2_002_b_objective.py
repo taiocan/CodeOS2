@@ -72,18 +72,19 @@ class Objective(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         script = f"""
 import sys
-from codeos2 import budget, dashboard
-dashboard.DATABASE = __import__("pathlib").Path({str(path)!r})
+from codeos2 import budget
+import importlib, importlib.util; journal = importlib.import_module("codeos2.journal" if importlib.util.find_spec("codeos2.journal") else "codeos2.dashboard")  # CO2-006 migration
+journal.DATABASE = __import__("pathlib").Path({str(path)!r})
 budget.ledger(initialize=True, durable=True)
 for i, (start, end) in enumerate({list(intervals)!r}):
     budget.reconcile_interval(f"o{{i}}", f"i{{i}}", start, None)
     budget.reconcile_interval(f"o{{i}}:stop", f"i{{i}}", start, end)
 if {open_interval!r}:
     budget.reconcile_interval("live", "live", 50.0, None)
-with dashboard.connect() as db:
+with journal.connect() as db:
     db.execute("UPDATE budget SET spend=? WHERE id=1", ({spend},))
 if not {open_interval!r}:
-    dashboard.record("direction", authorization="closed", source="Owner")
+    journal.record("direction", authorization="closed", source="Owner")
 """
         subprocess.run([sys.executable, "-B", "-c", script], check=True, env=self.env, cwd=self.repo,
                        capture_output=True, text=True)
@@ -204,8 +205,9 @@ if not {open_interval!r}:
 
     def ledger_interval(self, path):
         script = f"""
-from codeos2 import budget, dashboard
-dashboard.DATABASE = __import__("pathlib").Path({str(path)!r})
+from codeos2 import budget
+import importlib, importlib.util; journal = importlib.import_module("codeos2.journal" if importlib.util.find_spec("codeos2.journal") else "codeos2.dashboard")  # CO2-006 migration
+journal.DATABASE = __import__("pathlib").Path({str(path)!r})
 budget.reconcile_interval("live", "live", 50.0, None)
 """
         subprocess.run([sys.executable, "-B", "-c", script], check=True, env=self.env, cwd=self.repo, capture_output=True)

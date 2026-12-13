@@ -187,14 +187,15 @@ class EngineTests(unittest.TestCase):
         tables = ("budget", "reservations", "intervals", "interval_terminations", "events")
         history = subprocess.run([sys.executable, "-B", "-c", """
 import time
-from codeos2 import budget, dashboard
+from codeos2 import budget
+import importlib, importlib.util; journal = importlib.import_module("codeos2.journal" if importlib.util.find_spec("codeos2.journal") else "codeos2.dashboard")  # CO2-006 migration
 budget.ledger(initialize=True, durable=True)
 budget.reserve(1108448, "earlier-request")
 budget.reconcile(1108448, 373157, "earlier-request")
 now = time.time()
 budget.reconcile_interval("vm-earlier:open", "vm-earlier", now - 400, None)
 budget.reconcile_interval("vm-earlier:terminal", "vm-earlier", now - 400, now - 96)
-dashboard.record("trust", source="earlier launcher", status="Earlier evidence")
+journal.record("trust", source="earlier launcher", status="Earlier evidence")
 """], cwd=self.root, env=self.environment, capture_output=True, text=True)
         self.assertEqual(history.returncode, 0, history.stderr)
         earlier = {table: self.rows(f"SELECT * FROM {table}") for table in tables}

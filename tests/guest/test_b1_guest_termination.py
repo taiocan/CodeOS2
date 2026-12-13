@@ -3,6 +3,7 @@
 Runs on the host with SSH access to the isolated guest. A harmless fixture replaces
 the FreeHand executable inside a temporary guest directory. No model is contacted.
 """
+import importlib.util
 import json
 import os
 import re
@@ -16,6 +17,9 @@ import unittest
 from unittest.mock import patch
 
 from codeos2 import budget, runner
+
+# CO2-006 migration: the journal moves from codeos2.dashboard to codeos2.journal.
+JOURNAL = "codeos2.journal" if importlib.util.find_spec("codeos2.journal") else "codeos2.dashboard"
 
 VM = os.environ.get("CODEOS2_CHECK_VM", "codeos2-pilot")
 FREEHAND = "/home/pilot/.local/bin/freehand"
@@ -61,7 +65,7 @@ class GuestTerminationTests(unittest.TestCase):
         }))
         self.state = self.root / ".codeos2"
         self.state.mkdir()
-        self.enterContext(patch("codeos2.dashboard.DATABASE", self.state / "events.sqlite3"))
+        self.enterContext(patch(f"{JOURNAL}.DATABASE", self.state / "events.sqlite3"))
         self.args = SimpleNamespace(project=project, vm=VM, guest_repo=self.repo, resume=True)
         self.launches = []
 
