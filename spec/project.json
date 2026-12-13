@@ -442,6 +442,22 @@
       "depends_on": [
         "CO2-006"
       ]
+    },
+    {
+      "id": "CO2-008",
+      "title": "Deferred EDC Registration and Engineering Identity",
+      "outcome": "Enable CodeOS to register, preserve, relate and subsequently realize engineering objectives independently of when their implementation is initiated.",
+      "capabilities": [
+        "O1 Registration and activation",
+        "O2 Permanent identity and location",
+        "O3 Engineering relationships",
+        "O4 Optional engineering decomposition"
+      ],
+      "edc": "spec/edc/CO2-008.md",
+      "constraints": "Deferred: registration does not authorize implementation. Complete CO2-003-C and close CO2-003 before activating this upgrade. Before activation, apply independent subtractive review and comparative engineering to the supplied EDC. Preserve the original parent EDC and its obligations. Do not introduce a generalized obligation management engine, parallel registry, identity service or additional lifecycle. Preserve all approved EDC outcomes unless their meaning is explicitly revised with owner authorization.",
+      "depends_on": [
+        "CO2-003"
+      ]
     }
   ],
   "repository": "https://github.com/taiocan/CodeOS2",
