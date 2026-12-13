@@ -700,6 +700,31 @@
       "constraints": "Registered by the owner on 2026-12-13; registration does not authorize implementation. Lesson recorded from CO2-006-B: execution, resource accounting, verification evidence and acceptance are distinct responsibilities and should not be unnecessarily coupled. Concrete architectural inputs (owner): independent verification evidence that no journal records as a trusted verdict (CO2-009-A, CO2-006-B); the authorization lifecycle (a closed ledger is sealed and the objective mechanism verifies only a direct child of an open authorization's baseline); integration semantics (identical-tree integration requires a passing trusted verdict).",
       "depends_on": [
         "CO2-006"
+      ],
+      "objectives": [
+        {
+          "id": "CO2-015-A",
+          "title": "Independent verification recording",
+          "outcome": "One authority records independent verification results for any exact revision, bound to candidate, baseline, checks, environment and evidence, with inconclusive results, verification after execution closure under its own authorization, and a working shared guest path.",
+          "scope": [
+            "codeos2/verification.py (new); verdict recording in runner.py; codeos2/objective; dashboard verification label",
+            "Demonstration on CO2-006-B (0911765) and CO2-009-A (db33b16 with the authorized check correction)"
+          ],
+          "acceptance_conditions": [
+            "Independent checks pass with all protected checks; real-guest evidence for the candidate from the proven per-objective verifier (bootstrap).",
+            "After integration, the shared path verifies CO2-006-B and CO2-009-A under verification authorizations, the baseline-first guest suite passes, and the dashboard shows their corrected verdicts and integration without status assigned by hand.",
+            "Known-good passes, a nonconforming revision fails, an invalid environment is inconclusive.",
+            "Redundant per-objective verifiers are retired only after that demonstration; historical evidence is kept."
+          ],
+          "constraints": "No verification service, evidence database or parallel lifecycle; removal and replacement preferred. $3 model expenditure, 1,200 s active execution, 150 minutes total engineering, one repair round for implementation defects only, no renewal.",
+          "contrasting": [
+            "Main: the recording check fails (no authority module).",
+            "A throwaway authority module alone passes the recording checks and still fails the runner and dashboard checks."
+          ],
+          "depends_on": [
+            "CO2-006-B"
+          ]
+        }
       ]
     }
   ],

@@ -138,7 +138,8 @@
     "codeos2.hosted",
     "codeos2.journal",
     "codeos2.relay",
-    "codeos2.vm"
+    "codeos2.vm",
+    "codeos2.verification"
    ]
   },
   "codeos2.objective": {
@@ -158,7 +159,8 @@
     "codeos2.budget",
     "codeos2.journal",
     "codeos2.relay",
-    "codeos2.objective.verify"
+    "codeos2.objective.verify",
+    "codeos2.verification"
    ]
   },
   "codeos2.objective.__main__": {
@@ -172,7 +174,8 @@
     "codeos2.objective",
     "codeos2.objective.guest",
     "codeos2.objective.verify",
-    "codeos2.runner"
+    "codeos2.runner",
+    "codeos2.verification"
    ]
   },
   "codeos2.objective.guest": {
@@ -199,7 +202,22 @@
    "depends_on": [
     "codeos2.accept",
     "codeos2.objective",
-    "codeos2.runner"
+    "codeos2.runner",
+    "codeos2.verification"
+   ]
+  },
+  "codeos2.verification": {
+   "status": "planned (CO2-015-A)",
+   "responsibility": "The one authority for recording independent verification results of exact revisions, bound to candidate, baseline, checks, environment and evidence; append-only, with inconclusive results and authorized corrections.",
+   "owns": [
+    "verification result events in the journal"
+   ],
+   "interface": [
+    "record_result(candidate, outcome, ...)",
+    "evidence_digest(directory)"
+   ],
+   "depends_on": [
+    "codeos2.journal"
    ]
   }
  },
