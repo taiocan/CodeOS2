@@ -494,6 +494,24 @@
       ],
       "core_capabilities": [
         "product-delivery"
+      ],
+      "objectives": [
+        {
+          "id": "CO2-007-T2",
+          "title": "Reservation top-up (three-agent pilot)",
+          "outcome": "Reservation top-up is delivered through three separate FreeHand sessions (preparation, independent challenge, implementation) coordinated through shared authoritative artifacts and existing protected acceptance, measured against the single-agent partial-cancellation benchmark.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "The delivered product passes all approved and staged checks in protected and independent verification.",
+            "Contracts and checks are frozen by a signed maintenance step before implementation.",
+            "Delivery economics and each agent's contribution are reported against the benchmark, including specification, verification and implementation defects and unnecessary complexity."
+          ],
+          "constraints": "Existing mechanisms only; no orchestration infrastructure; rounds 0 and no renewal. $3 model expenditure, 2,400 s active execution, 60 minutes preparer engineering. Benchmark: product_trial_partial in .codeos2/trial/intervention.json.",
+          "depends_on": []
+        }
       ]
     },
     {
