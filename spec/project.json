@@ -512,7 +512,8 @@
           "constraints": "Existing mechanisms only; no orchestration infrastructure; rounds 0 and no renewal. $3 model expenditure, 2,400 s active execution, 60 minutes preparer engineering. Benchmark: product_trial_partial in .codeos2/trial/intervention.json.",
           "depends_on": []
         }
-      ]
+      ],
+      "constraints": "Partial demonstration recorded on 2026-12-14 through existing mechanisms, without claiming EDC satisfaction: increments delivered in round 0 by FreeHand: partial cancellation (single agent, CO2-007-T1) and reservation top-up (three separate sessions for preparation, independent challenge and implementation, CO2-007-T2). Priority upgrade; three further representative trials directed."
     },
     {
       "id": "CO2-008",
@@ -525,7 +526,7 @@
         "O4 Optional engineering decomposition"
       ],
       "edc": "spec/edc/CO2-008.md",
-      "constraints": "Deferred: registration does not authorize implementation. Complete CO2-003-C and close CO2-003 before activating this upgrade. Before activation, apply independent subtractive review and comparative engineering to the supplied EDC. Preserve the original parent EDC and its obligations. Do not introduce a generalized obligation management engine, parallel registry, identity service or additional lifecycle. Preserve all approved EDC outcomes unless their meaning is explicitly revised with owner authorization.",
+      "constraints": "Deferred: registration does not authorize implementation. Complete CO2-003-C and close CO2-003 before activating this upgrade. Before activation, apply independent subtractive review and comparative engineering to the supplied EDC. Preserve the original parent EDC and its obligations. Do not introduce a generalized obligation management engine, parallel registry, identity service or additional lifecycle. Preserve all approved EDC outcomes unless their meaning is explicitly revised with owner authorization. Partial demonstration recorded on 2026-12-14 through existing mechanisms, without claiming EDC satisfaction: upgrades have been registered as a verbatim EDC file plus a specification entry through signed documentation steps; identity format, relationships and decomposition outcomes are not demonstrated.",
       "depends_on": [
         "CO2-003"
       ],
@@ -673,7 +674,7 @@
       "core_capabilities": [
         "semantic-invariance"
       ],
-      "constraints": "Defined by section EDC-03 of spec/edc/CO2-010.md. Registration does not authorize implementation.",
+      "constraints": "Defined by section EDC-03 of spec/edc/CO2-010.md. Registration does not authorize implementation. Partial demonstration recorded on 2026-12-14 through existing mechanisms, without claiming EDC satisfaction: in CO2-007-T2 the challenge session derived its expectations from intent and existing guarantees before seeing the preparation and found a contradiction the preparation missed; no isolation mechanism exists beyond separate sessions.",
       "depends_on": [
         "CO2-010"
       ]
@@ -761,7 +762,7 @@
         "semantic-invariance",
         "engineering-intelligence-sovereignty"
       ],
-      "constraints": "Registered by the owner on 2026-12-13; registration does not authorize implementation. Its own capability names (contract coherence, verification validity, failure attribution) are kept in the EDC; the portfolio association uses the canonical core capabilities. Representative cases: CO2-015-A findings F1-F6 and its automatic repair round (.codeos2/co2-015/root-cause-report.md).",
+      "constraints": "Registered by the owner on 2026-12-13; registration does not authorize implementation. Its own capability names (contract coherence, verification validity, failure attribution) are kept in the EDC; the portfolio association uses the canonical core capabilities. Representative cases: CO2-015-A findings F1-F6 and its automatic repair round (.codeos2/co2-015/root-cause-report.md). Partial demonstration recorded on 2026-12-14 through existing mechanisms, without claiming EDC satisfaction: framework contracts use rounds 0 and the product runner stops at the first hosted rejection, so failures are classified before any repair; in CO2-007-T2 an independent challenge identified specification and verification defects before implementation.",
       "depends_on": [
         "CO2-015"
       ]
@@ -779,7 +780,7 @@
         "product-delivery",
         "engineering-intelligence-sovereignty"
       ],
-      "constraints": "Registered by the owner on 2026-12-14; registration does not authorize implementation. No new workflow stage, mandatory gate, artifact type, enforcement mechanism or dedicated reviewer implementation; previously deferred upgrades are not reopened.",
+      "constraints": "Registered by the owner on 2026-12-14; registration does not authorize implementation. No new workflow stage, mandatory gate, artifact type, enforcement mechanism or dedicated reviewer implementation; previously deferred upgrades are not reopened. Activated in part on 2026-12-14 by the owner: the sentence 'Develop CodeOS only to the extent necessary to enable trustworthy and economically efficient product delivery.' opens Coherent Evolution in the Strategic Foundation.",
       "depends_on": []
     }
   ],

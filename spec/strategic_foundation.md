@@ -68,6 +68,8 @@ Permit autonomous correction within the remaining investment. When exhausted, st
 
 ### Coherent Evolution
 
+Develop CodeOS only to the extent necessary to enable trustworthy and economically efficient product delivery.
+
 Develop CodeOS2 as a coherent engineering system rather than a collection of isolated capabilities.
 
 Assess consequential changes against the mission, fundamental principles and core capabilities.
