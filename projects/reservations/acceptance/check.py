@@ -713,6 +713,284 @@ def check_restock(phase, saved):
     stock(5 + 13 + increment + 3 * len(distinct) + 8 + 5)
 
 
+def check_transfer(phase, saved):
+    source, other, dead = "transfer-start", "transfer-other", "transfer-dead"
+    dead_current, unused = "transfer-dead-current", "transfer-unused"
+    middle = " Move +?%2F#é" + "/" * 22_000 + " "
+    # A regression for long pairs and exact text, not a supported byte ceiling.
+    choices = (middle.lower(), middle.strip())
+    conflict = {"skip_body_for": (409,)}
+
+    def call(path, data=None, **options):
+        return request(path, data, read_limit=None, **options)
+
+    def create(key, quantity):
+        return call("/reservations", {"key": key, "quantity": quantity}, **conflict)
+
+    def move(identifier, old, new):
+        return call(f"/reservations/{identifier}/transfer", {"from_key": old, "to_key": new}, **conflict)
+
+    def direct(identifier):
+        return call(f"/reservations/{identifier}")
+
+    def keyed(key):
+        return call("/reservations/by-key", {"key": key})
+
+    def adjust(identifier, operation, key, quantity):
+        result = call(f"/reservations/{identifier}/{operation}", {"key": key, "quantity": quantity},
+                      **(conflict if operation == "release" else {}))
+        if operation == "extend" and result[0] == 200:
+            assert isinstance(result[1], dict) and result[1].keys() == {"id", "key", "quantity", "added"}, result
+        return result
+
+    def add(key, quantity):
+        return call("/stock/restock", {"key": key, "quantity": quantity}, **conflict)
+
+    def matches(result, code, **expected):
+        status, body = result
+        return status == code and isinstance(body, dict) and all(
+            name in body and body[name] == value and
+            (name not in ("quantity", "released", "added", "remaining") or
+             not isinstance(body[name], bool)) for name, value in expected.items())
+
+    def fields(result, code=200, **expected):
+        assert matches(result, code, **expected), (result, code, expected)
+        return result[1]
+
+    def view(identifier, current, quantity, *aliases):
+        result = direct(identifier)
+        fields(result, id=identifier, key=current, quantity=quantity)
+        for key in (current, *aliases):
+            assert keyed(key) == result
+
+    def gone(identifier, *keys):
+        result = direct(identifier)
+        fields(result, 410, error="cancelled")
+        for key in keys:
+            assert keyed(key) == result
+
+    def stock(remaining):
+        fields(call("/stock"), remaining=remaining)
+
+    def timed(*operations):
+        def measure(operation):
+            def run():
+                start = time.monotonic_ns()
+                result = operation()
+                return start, time.monotonic_ns(), result
+            return run
+
+        calls = simultaneous(*(measure(operation) for operation in operations))
+        edges = [(i, j) for i, (_, end, _) in enumerate(calls)
+                 for j, (start, _, _) in enumerate(calls) if end <= start and i != j]
+        return [result for _, _, result in calls], edges
+
+    def serial(results, edges, admits):
+        assert any(admits(order) for order in permutations(range(len(results)))
+                   if all(order.index(i) < order.index(j) for i, j in edges)), (results, edges)
+
+    if phase == "before":
+        stock(5)
+        a = fields(create(source, 3), 201)["id"]
+        b = fields(create(other, 1), 201)["id"]
+        c = fields(create(dead, 1), 201)["id"]
+        fields(move(c, dead, dead_current), id=c, key=dead_current, quantity=1)
+        early_release = adjust(a, "release", middle, 1)
+        fields(early_release, id=a, key=source, quantity=2, released=1)
+        credit = add(middle, 2)
+        fields(credit, key=middle, added=2, remaining=3)
+        early_topup = adjust(a, "extend", middle, 3)
+        fields(early_topup, id=a, key=source, quantity=5, added=3)
+        stock(0)
+        assert create(middle, 1)[0] == 409  # A stock refusal does not claim a key.
+        unknown = "transfer-missing"
+        while unknown in (a, b, c):
+            unknown += "-"
+        assert move(unknown, source, middle)[0] == 404
+        for payload in (b"{", [], {"to_key": unused}, {"from_key": source},
+                        {"from_key": 1, "to_key": unused}, {"from_key": source, "to_key": 1},
+                        {"from_key": "", "to_key": unused}, {"from_key": source, "to_key": ""}):
+            assert call(f"/reservations/{a}/transfer", payload, skip_body_for=(400,))[0] == 400
+        for occupied in (source, other):
+            assert move(a, source, occupied)[0] == 409
+        view(a, source, 5)
+        view(b, other, 1)
+        assert keyed(middle)[0] == keyed(unused)[0] == 404
+        stock(0)
+
+        duplicates = simultaneous(*(lambda: move(a, source, middle) for _ in range(3)))
+        first = duplicates[0]
+        fields(first, id=a, key=middle, quantity=5)
+        assert all(result == first for result in duplicates), duplicates
+        view(a, middle, 5, source)
+        assert keyed(middle.lower())[0] == 404
+        for key in (source, middle):
+            fields(create(key, 3), id=a)
+        assert move(b, source, middle)[0] == 409  # A's exact retry is not B's retry.
+        assert move(b, other, source)[0] == 409  # A historical binding is occupied.
+        assert move(a, source, unused)[0] == 409  # Stale source, fresh destination.
+        assert move(a, middle.lower(), unused)[0] == 409
+        assert move(a, middle, source)[0] == 409
+        assert keyed(unused)[0] == 404
+        stock(0)
+        # C's refund funds the mixed top-up in every order.
+        cancelled = cancel(c)
+        fields(cancelled, id=c, key=dead_current, quantity=1, status="cancelled")
+        assert move(c, dead_current, unused)[0] == 410
+        assert call(f"/reservations/{c}/transfer", {}, skip_body_for=(400,))[0] == 400
+        for occupied in (dead, dead_current):
+            assert move(a, middle, occupied)[0] == 409
+        gone(c, dead, dead_current)
+        stock(1)
+
+        # One history for competing moves, both kinds of balance change, fresh credit,
+        # and reads. Check a common order, not a particular winner or joint snapshot.
+        results, edges = timed(
+            *(lambda target=target: move(a, middle, target) for target in choices),
+            lambda: adjust(a, "release", source, 2), lambda: adjust(a, "extend", source, 1),
+            lambda: add(other, 3), lambda: call("/stock"), lambda: direct(a), lambda: keyed(choices[0]))
+        assert sorted(result[0] for result in results[:2]) == [200, 409], results[:2]
+        winner = 0 if results[0][0] == 200 else 1
+        current, losing = choices[winner], choices[1 - winner]
+
+        def admits(order):
+            key, balance, available = middle, 5, 1
+            for event in order:
+                result = results[event]
+                if event < 2:
+                    if key != middle:
+                        valid = result[0] == 409
+                    else:
+                        key = choices[event]
+                        valid = matches(result, 200, id=a, key=key, quantity=balance)
+                elif event == 2:
+                    balance -= 2
+                    available += 2
+                    valid = matches(result, 200, id=a, key=key, quantity=balance, released=2)
+                elif event == 3:
+                    balance += 1
+                    available -= 1
+                    valid = matches(result, 200, id=a, key=key, quantity=balance, added=1)
+                elif event == 4:
+                    available += 3
+                    valid = matches(result, 200, key=other, added=3, remaining=available)
+                elif event == 5:
+                    valid = matches(result, 200, remaining=available)
+                elif event == 7 and key != choices[0]:
+                    valid = result[0] == 404
+                else:
+                    valid = matches(result, 200, id=a, key=key, quantity=balance)
+                if not valid:
+                    return False
+            return True
+
+        serial(results, edges, admits)
+        assert keyed(losing)[0] == 404
+        assert move(a, source, middle) == first
+        view(a, current, 4, source, middle)
+        stock(5)
+        saved.write_text(json.dumps([a, b, c, winner, first, results[winner], *results[2:5],
+                                     early_release, early_topup, credit, cancelled]))
+        return
+
+    a, b, c, winner, *receipts = json.loads(saved.read_text())
+    (first, second, later_release, later_topup, later_credit,
+     early_release, early_topup, credit, cancelled) = map(tuple, receipts)
+    current, losing = choices[winner], choices[1 - winner]
+    keys = [source, middle, current]
+
+    # Read committed state before a retry could recreate a missing binding.
+    stock(5)
+    view(a, current, 4, source, middle)
+    view(b, other, 1)
+    gone(c, dead, dead_current)
+    assert keyed(losing)[0] == keyed(unused)[0] == 404
+    for key in (dead, dead_current):
+        for quantity in (1, 2):  # Even the changed payload is affordable.
+            assert create(key, quantity)[0] == 409
+    assert move(a, middle, unused)[0] == 409
+    assert move(a, current, middle)[0] == 409
+    assert move(a, source, middle) == first
+    assert move(a, middle, current) == second
+    assert adjust(a, "release", source, 1)[0] == 409
+    assert adjust(a, "extend", middle, 1)[0] == 409
+    assert adjust(a, "release", source, 2) == later_release
+    assert adjust(a, "release", middle, 1) == early_release
+    assert adjust(a, "extend", middle, 3) == early_topup
+    assert adjust(a, "extend", source, 1) == later_topup
+    assert add(middle, 1)[0] == 409
+    assert add(middle, 2) == credit
+    assert add(other, 3) == later_credit
+    assert move(c, dead, dead_current)[0] == 410
+    assert cancel(c) == cancelled
+    for key in keys:
+        fields(create(key, 3), id=a)
+        assert create(key, 4)[0] == 409  # Affordable, but not the original purchase.
+    view(a, current, 4, source, middle)
+    stock(5)
+
+    # The same create can buy if first, replay A if A moves first, or conflict
+    # if B moves first. A delayed create at A's outgoing key always replays.
+    claims, edges = timed(lambda: move(a, current, losing), lambda: move(b, other, losing),
+                          lambda: create(losing, 3), lambda: create(current, 3))
+    fields(claims[3], id=a)
+    a_move, b_move, purchase = (result[0] for result in claims[:3])
+    outcomes = {(200, 409, 200): 0, (409, 200, 409): 1, (409, 409, 201): 2}
+    assert (a_move, b_move, purchase) in outcomes, claims
+    claim = outcomes[a_move, b_move, purchase]
+    serial(claims, edges, lambda order: order.index(claim) == min(order.index(i) for i in range(3)))
+    b_current = other
+    if claim == 0:
+        fields(claims[0], id=a, key=losing, quantity=4)
+        fields(claims[2], id=a)
+        current = losing
+        keys.append(losing)
+    elif claim == 1:
+        fields(claims[1], id=b, key=losing, quantity=1)
+        b_current = losing
+    else:
+        d = fields(claims[2], 201)["id"]
+        view(d, losing, 3)
+    view(a, current, 4, *keys)
+    view(b, b_current, 1, other)
+    stock(5 - 3 * (claim == 2))
+
+    fields(adjust(a, "release", unused, 1), id=a, key=current, quantity=3, released=1)
+    assert adjust(a, "extend", source, 1) == later_topup
+    results, edges = timed(lambda: move(a, current, unused), lambda: cancel(a), lambda: cancel(a))
+    transferred, first_delete, second_delete = results
+    serial(results, edges, lambda order: (order[0] == 0) == (transferred[0] == 200))
+    if transferred[0] == 200:
+        fields(transferred, id=a, key=unused, quantity=3)
+        keys.append(unused)
+        current = unused
+    else:
+        assert transferred[0] == 410, transferred
+        assert keyed(unused)[0] == 404
+    fields(first_delete, id=a, key=current, quantity=3, status="cancelled")
+    assert first_delete == second_delete == cancel(a)
+    gone(a, *keys)
+    for key in keys:
+        for quantity in (3, 4):
+            assert create(key, quantity)[0] == 409
+    assert move(a, source, middle)[0] == 410
+    assert move(a, current, "never-bound")[0] == 410
+    assert move(b, b_current, middle)[0] == 409
+    assert adjust(a, "release", middle, 1)[0] == 410
+    for key, quantity in ((source, 1), (source, 2), (unused, 1)):
+        fields(adjust(a, "extend", key, quantity), 410)
+    stock(9 - 3 * (claim == 2))
+    if transferred[0] == 410:
+        fields(move(b, b_current, unused), id=b, key=unused, quantity=1)
+        b_current = unused
+    view(b, b_current, 1, other)
+    fields(cancel(b), id=b, key=b_current, quantity=1, status="cancelled")
+    if claim == 2:
+        fields(cancel(d), id=d, key=losing, quantity=3, status="cancelled")
+    assert add(middle, 2) == credit
+    stock(10)  # Initial stock plus both restocks, with all reservations cancelled.
+
+
 def check(case, phase):
     for _ in range(50):
         try:
@@ -734,6 +1012,9 @@ def check(case, phase):
         return
     if case == "restock":
         check_restock(phase, saved)
+        return
+    if case == "transfer":
+        check_transfer(phase, saved)
         return
     if phase == "before":
         assert request("/stock") == (200, {"remaining": 5})
