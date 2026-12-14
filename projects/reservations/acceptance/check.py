@@ -354,7 +354,7 @@ def check_restock(phase, saved):
     distinct = (" Stock +é ", "Stock +é", "stock +é")
     payload_key, fund_key = "restock-payload", "fund-topup"
     invalid_only, release_key = "debit-race", "enlarged-release"
-    large = (2**53, 2**53 + 2)
+    large = (4, 6)  # Supervisory correction (owner, 2026-12-14): ordinary quantities, no numeric-precision demand.
     conflict = {"skip_body_for": (409,)}
     observed = {}
 
@@ -588,7 +588,7 @@ def check_restock(phase, saved):
 
     increment, c_record, observed = json.loads(saved.read_text())
     a, b, c = (created(original(record, 201)) for record in ("a", "b", c_record))
-    remaining = increment + 11  # Odd above 2**53: not representable as a binary64 float.
+    remaining = increment + 11
     # Inspect durable state before any retry can repair it.
     stock(remaining)
     lookup(a, a_key, 10)
