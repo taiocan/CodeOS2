@@ -994,6 +994,227 @@ def check_transfer(phase, saved):
     stock(10)  # Initial stock plus both restocks, with all reservations cancelled.
 
 
+def check_listing(phase, saved):
+    original, middle, moved = "list-original", "list-middle", " List +?%2F#é" + "/" * 5_000 + " "
+    b_key, b_moved, c_key, d_key = "list-b", "list-b-moved", "list-c", "list-d"
+    release_key, topup_key, restock_key = "list-release", "list-topup", "list-restock"
+    conflict = {"skip_body_for": (409,)}  # Some legacy 409 responses need no JSON body.
+
+    def call(path, data=None, **options):
+        return request(path, data, read_limit=None, **options)
+
+    def create(key, quantity):
+        return call("/reservations", {"key": key, "quantity": quantity}, **conflict)
+
+    def route(identifier):
+        return f"/reservations/{identifier}"
+
+    def adjust(identifier, operation, key, quantity):
+        return call(f"{route(identifier)}/{operation}", {"key": key, "quantity": quantity},
+                    **(conflict if operation == "release" else {}))
+
+    def move(identifier, source, target):
+        return call(f"{route(identifier)}/transfer", {"from_key": source, "to_key": target}, **conflict)
+
+    def add():
+        return call("/stock/restock", {"key": restock_key, "quantity": 8}, **conflict)
+
+    def delete(identifier):
+        return call(route(identifier), method="DELETE")
+
+    def keyed(key):
+        return call("/reservations/by-key", {"key": key})
+
+    def fields(result, code=200, **expected):
+        status, body = result
+        assert status == code and isinstance(body, dict), result
+        assert all(name in body and body[name] == value and
+                   (name not in ("quantity", "remaining", "added", "released") or
+                    not isinstance(body[name], bool)) for name, value in expected.items()), (result, expected)
+        return body
+
+    def invalid_constant(token):
+        raise ValueError(f"Invalid JSON constant in listing: {token}")
+
+    def listing():
+        def decode(raw):
+            # Compare balances exactly, but decode opaque IDs as the other routes do.
+            exact = json.loads(raw, parse_float=Decimal, parse_constant=invalid_constant)
+            body = json.loads(raw)
+            assert isinstance(body, list), body
+            rows = []
+            for row, numeric in zip(body, exact):
+                assert isinstance(row, dict) and {"id", "key", "quantity"} <= row.keys(), row
+                assert not isinstance(numeric["quantity"], bool), row
+                rows.append((row["id"], row["key"], numeric["quantity"]))
+            return rows
+
+        status, rows = call("/reservations", decode=decode)
+        assert status == 200, (status, rows)
+        return rows
+
+    def same_rows(observed, expected):
+        # Expected rows have distinct IDs: equal length plus inclusion rejects duplicates and extras.
+        return len(observed) == len(expected) and all(row in observed for row in expected)
+
+    def state(remaining, active, aliases=()):
+        observed = listing()
+        assert same_rows(observed, active), (observed, active)
+        for identifier, key, quantity in active:
+            result = call(route(identifier))
+            fields(result, id=identifier, key=key, quantity=quantity)
+            assert keyed(key) == result
+        for key, identifier in aliases:
+            assert keyed(key) == call(route(identifier))
+        fields(call("/stock"), remaining=remaining)
+
+    def gone(identifier, *keys):
+        result = call(route(identifier))
+        fields(result, 410, error="cancelled")
+        for key in keys:
+            assert keyed(key) == result
+
+    def fresh(key, quantity, used):
+        identifier = fields(create(key, quantity), 201)["id"]
+        assert identifier not in used, identifier
+        used.append(identifier)
+        return identifier
+
+    if phase == "before":
+        state(5, [])
+        used = []
+        a = fresh(original, 3, used)
+        state(2, [(a, original, 3)])
+        b = fresh(b_key, 2, used)
+        active = [(a, original, 3), (b, b_key, 2)]
+        state(0, active)
+        fields(create(original, 3), id=a)
+        state(0, active)
+        assert create(c_key, 2)[0] == 409
+        assert adjust(a, "extend", topup_key, 1)[0] == 409
+        state(0, active)
+
+        credited = add()
+        fields(credited, key=restock_key, added=8, remaining=8)
+        state(8, active)
+        assert keyed(restock_key)[0] == 404
+        c = fresh(c_key, 2, used)
+        active.append((c, c_key, 2))
+        state(6, active)
+        topped = adjust(a, "extend", topup_key, 1)
+        fields(topped, id=a, key=original, quantity=4, added=1)
+        active[0] = (a, original, 4)
+        state(5, active)
+        released = adjust(a, "release", release_key, 1)
+        fields(released, id=a, key=original, quantity=3, released=1)
+        active[0] = (a, original, 3)
+        state(6, active)
+        transferred = move(a, original, middle)
+        fields(transferred, id=a, key=middle, quantity=3)
+        active[0] = (a, middle, 3)
+        state(6, active, ((original, a),))
+        fields(move(a, middle, moved), id=a, key=moved, quantity=3)
+        aliases = ((original, a), (middle, a))
+        active[0] = (a, moved, 3)
+        state(6, active, aliases)
+        # Make every saved quantity-bearing receipt for A differ from its live balance.
+        fields(adjust(a, "release", "list-second-release", 1), id=a, key=moved, quantity=2, released=1)
+        active[0] = (a, moved, 2)
+        state(7, active, aliases)
+
+        for key in ("list-extra", "List-extra", "list-spare"):
+            active.append((fresh(key, 1, used), key, 1))
+        state(4, active, aliases)  # Six IDs, even with case-variant keys.
+        fields(move(b, b_key, b_moved), id=b, key=b_moved, quantity=2)
+        active[1] = (b, b_moved, 2)
+        state(4, active, (*aliases, (b_key, b)))
+        cancelled = delete(b)
+        fields(cancelled, id=b, key=b_moved, quantity=2, status="cancelled")
+        del active[1]
+        state(6, active, aliases)
+        gone(b, b_key, b_moved)
+        saved.write_text(json.dumps([used, active, released, topped, credited, transferred, cancelled]))
+        return
+
+    used, rows, *receipts = json.loads(saved.read_text())
+    a, b, c = used[:3]
+    active = list(map(tuple, rows))
+    released, topped, credited, transferred, cancelled = map(tuple, receipts)
+    aliases = ((original, a), (middle, a))
+    # Read committed state before issuing any retry that could repair it.
+    state(6, active, aliases)
+    gone(b, b_key, b_moved)
+    assert keyed(restock_key)[0] == 404
+    for key in (original, middle, moved):
+        fields(create(key, 3), id=a)
+        state(6, active, aliases)
+        assert create(key, 2)[0] == 409  # The changed payload is affordable.
+        state(6, active, aliases)
+    for replay, receipt in (
+        (lambda: adjust(a, "release", release_key, 1), released),
+        (lambda: adjust(a, "extend", topup_key, 1), topped),
+        (add, credited), (lambda: move(a, original, middle), transferred), (lambda: delete(b), cancelled),
+    ):
+        assert replay() == receipt
+        state(6, active, aliases)
+
+    # D needs C's refund; C's cancellation is invoked only after A's top-up returns.
+    # Thus D cannot appear with C or with A's old balance, even though those rows were once valid.
+    def timed(operation):
+        start = time.monotonic_ns()
+        result = operation()
+        return start, time.monotonic_ns(), result
+
+    def change_then_cancel():
+        return (timed(lambda: adjust(a, "extend", "list-race-topup", 1)), timed(lambda: delete(c)))
+
+    changes, purchase, read = simultaneous(change_then_cancel, lambda: timed(lambda: create(d_key, 7)),
+                                           lambda: timed(listing))
+    calls = [*changes, purchase, read]
+    fields(calls[0][2], id=a, key=moved, quantity=3, added=1)
+    fields(calls[1][2], id=c, key=c_key, quantity=2, status="cancelled")
+    status = purchase[2][0]
+    if status == 201:
+        d = fields(purchase[2], 201)["id"]
+        assert d not in used
+    else:
+        assert status == 409, purchase
+
+    def admits(order):
+        snapshot = active.copy()
+        for event in order:
+            if event == 0:
+                snapshot[0] = (a, moved, 3)
+            elif event == 1:
+                snapshot.remove((c, c_key, 2))
+            elif event == 2:
+                if (status == 201) != ((c, c_key, 2) not in snapshot):
+                    return False
+                if status == 201:
+                    snapshot.append((d, d_key, 7))
+            elif not same_rows(read[2], snapshot):
+                return False
+        return True
+
+    edges = [(i, j) for i, (_, end, _) in enumerate(calls) for j, (start, _, _) in enumerate(calls)
+             if i != j and end < start]
+    edges.append((0, 1))  # Keep the causal order even if the clock reports equal timestamps.
+    assert any(admits(order) for order in permutations(range(len(calls)))
+               if all(order.index(i) < order.index(j) for i, j in edges)), (calls, edges)
+
+    active[0] = (a, moved, 3)
+    active.remove((c, c_key, 2))
+    if status == 409:
+        state(7, active, aliases)
+        d = fresh(d_key, 7, used)
+    active.append((d, d_key, 7))
+    state(0, active, aliases)
+    gone(c, c_key)
+    fields(delete(a), id=a, key=moved, quantity=3, status="cancelled")
+    state(3, active[1:])
+    gone(a, original, middle, moved)
+
+
 def check(case, phase):
     for _ in range(50):
         try:
@@ -1018,6 +1239,9 @@ def check(case, phase):
         return
     if case == "transfer":
         check_transfer(phase, saved)
+        return
+    if case == "listing":
+        check_listing(phase, saved)
         return
     if phase == "before":
         assert request("/stock") == (200, {"remaining": 5})

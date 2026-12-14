@@ -1,0 +1,20 @@
+# CO2-007-T6 P — List active reservations
+
+## Decisions
+
+- Use `GET /reservations` on the existing loopback interface, without a required body or additional credentials. `POST` still creates. Use `200` and a JSON array, including `[]`, so callers can enumerate the whole active set with one response shape. No new visibility boundary, filters, pagination, or listing-specific error contract.
+- A row represents a reservation, not a key binding or an operation receipt. Include the ID, current creation key and current balance, as seen in the point lookups. Order, extra fields, JSON formatting, and storage and synchronization strategies are unspecified. Neither the escaped, long key nor the six-row example imposes a format or a limit.
+- Listing is one read in the existing serial order. Separate requests do not share a snapshot. Test committed state after a normal restart, not crash recovery. No existing product guarantee needs an owner decision.
+
+## Incorrect realizations to reject and challenge findings adopted
+
+- **Wrong shape or membership:** reject invalid JSON (including bare `NaN`/`Infinity` even in an ignored field), missing/duplicate/extra rows, a list capped at two or at the initial five units, and collapsing different exact keys. Compare just the specified fields with no order dependency. Use six live IDs from the replenished pool, including two keys differing only by case. Read the whole body, compare numeric balances by value, and address IDs using the same route convention as the existing cases.
+- **Wrong lifecycle projection:** reject stale balances after partial release or top-up, stale or normalized keys after transfer, historical aliases as extra rows, and failed creations as live rows. Restock at zero stock must leave the list unchanged and fund both exact requests previously refused (one creation and one top-up); check each subsequent change separately against both lookups and stock.
+- **Read or replay mutates live state:** reject a list that changes stock, rows, bindings or replay state. Check a restock-only key is still unknown after listing. Replay creation with the original quantity at current and historical keys, and reject a changed but affordable quantity. Compare saved replies and check the live list after each replay. Saved release, top-up and transfer balances differ from the live balance; the replayed transfer also has a historical key. Replaying restock after spending and cancellation after refunding must not credit stock twice.
+- **Restart loses state or resurrects aliases:** list before retrying any write after restart. Keep a moved active reservation and a moved-and-cancelled reservation in the fixture; the latter must be absent from the list and still return `410` at both keys. Check the saved cancellation reply too.
+- **Torn snapshot:** race listing and an attempted purchase against a top-up of A followed by cancellation of C. The explicit causal edge uses the top-up rather than a transfer as the cross-row field change; it also samples extend publication in the same history. The purchase needs C's refund, so a list showing the purchase with C or with A's old balance cannot be a snapshot. Admit any order consistent with real time and the responses; require neither overlap nor a particular outcome. Check the final state, including the refund on cancelling the adjusted A.
+
+## Findings declined or covered differently
+
+- No second race for competing create/extend debits, and no separate move/release ordering race: the single chained history tests the shared snapshot guarantee and the sequential lifecycle still checks both fields after transfer and release. It does not attempt to demonstrate every publication window or schedule.
+- Do not repeat the legacy refusal, validation or concurrency matrices. Keep refusals that distinguish listing behavior (stock-bound exact retries and an affordable creation conflict), and leave the existing cases intact. Lookup/replay body equality is retained where already guaranteed, not imposed on entire listing rows or legacy `409` bodies.
