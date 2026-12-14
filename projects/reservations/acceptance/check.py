@@ -730,6 +730,9 @@ def check_transfer(phase, saved):
     def move(identifier, old, new):
         return call(f"/reservations/{identifier}/transfer", {"from_key": old, "to_key": new}, **conflict)
 
+    def cancel(identifier):  # Supervisory correction (CO2-007-T5): read whole bodies, which carry long keys.
+        return call(f"/reservations/{identifier}", method="DELETE")
+
     def direct(identifier):
         return call(f"/reservations/{identifier}")
 
