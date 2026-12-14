@@ -511,6 +511,60 @@
           ],
           "constraints": "Existing mechanisms only; no orchestration infrastructure; rounds 0 and no renewal. $3 model expenditure, 2,400 s active execution, 60 minutes preparer engineering. Benchmark: product_trial_partial in .codeos2/trial/intervention.json.",
           "depends_on": []
+        },
+        {
+          "id": "CO2-007-T3",
+          "title": "Lookup by creation key (three-agent trial)",
+          "outcome": "Clients can look up a reservation by its creation key, with the same body and lifecycle semantics as lookup by id.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "The delivered product passes all approved and staged checks in protected and independent verification.",
+            "Contracts and checks are frozen by a signed maintenance step before implementation.",
+            "Owner working time, supervisory effort, agent execution, waiting time, response latency and end-to-end duration are reported separately."
+          ],
+          "constraints": "Three-agent engineering (C1, P, C2, I) with existing mechanisms; agents resolve inconsequential decisions; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 60 minutes supervisory engineering.",
+          "depends_on": [
+            "CO2-007-T2"
+          ]
+        },
+        {
+          "id": "CO2-007-T4",
+          "title": "Restocking (three-agent trial)",
+          "outcome": "An operator can add stock to the shared pool safely under retries and concurrency; existing reservation guarantees hold with the larger pool, and additions persist across restarts.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "The delivered product passes all approved and staged checks in protected and independent verification.",
+            "Contracts and checks are frozen by a signed maintenance step before implementation.",
+            "Owner working time, supervisory effort, agent execution, waiting time, response latency and end-to-end duration are reported separately."
+          ],
+          "constraints": "Three-agent engineering (C1, P, C2, I) with existing mechanisms; agents resolve inconsequential decisions; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 60 minutes supervisory engineering.",
+          "depends_on": [
+            "CO2-007-T2"
+          ]
+        },
+        {
+          "id": "CO2-007-T5",
+          "title": "Reservation transfer to a new key (three-agent trial)",
+          "outcome": "A reservation holder can transfer a reservation to a new creation key, safely under retries and concurrency, consistent with creation replay, lookup, cancellation, partial cancellation and top-up, and persisted across restarts.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "The delivered product passes all approved and staged checks in protected and independent verification.",
+            "Contracts and checks are frozen by a signed maintenance step before implementation.",
+            "Owner working time, supervisory effort, agent execution, waiting time, response latency and end-to-end duration are reported separately."
+          ],
+          "constraints": "Three-agent engineering (C1, P, C2, I) with existing mechanisms; agents resolve inconsequential decisions; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 60 minutes supervisory engineering.",
+          "depends_on": [
+            "CO2-007-T2"
+          ]
         }
       ],
       "constraints": "Partial demonstration recorded on 2026-12-14 through existing mechanisms, without claiming EDC satisfaction: increments delivered in round 0 by FreeHand: partial cancellation (single agent, CO2-007-T1) and reservation top-up (three separate sessions for preparation, independent challenge and implementation, CO2-007-T2). Priority upgrade; three further representative trials directed."
