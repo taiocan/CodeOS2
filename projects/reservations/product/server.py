@@ -20,6 +20,16 @@ PORT = 8080
 INITIAL_STOCK = 5
 
 
+def _creation_key(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _stored_units(units: int) -> int | bytes:
     # Keep existing INTEGER rows readable. Store counts above SQLite's signed
     # 64-bit range as ASCII BLOBs to prevent numeric affinity rounding to REAL.
@@ -78,6 +88,24 @@ def _init_db(path: Path) -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS creation_bindings (
+                key TEXT NOT NULL PRIMARY KEY,
+                reservation_id TEXT NOT NULL REFERENCES reservations (reservation_id),
+                from_key TEXT REFERENCES creation_bindings (key),
+                transfer_quantity INTEGER CHECK (transfer_quantity > 0),
+                CHECK ((from_key IS NULL) = (transfer_quantity IS NULL))
+            )
+            """
+        )
+        if "current_key" not in columns:
+            # Before transfers existed, only the original creation key was bound.
+            conn.execute("ALTER TABLE reservations ADD COLUMN current_key TEXT")
+            conn.execute(
+                "INSERT INTO creation_bindings (key, reservation_id) "
+                "SELECT reservation_key, reservation_id FROM reservations"
+            )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS releases (
                 reservation_id TEXT NOT NULL REFERENCES reservations (reservation_id),
                 release_key TEXT NOT NULL,
@@ -107,6 +135,11 @@ def _init_db(path: Path) -> None:
             )
             """
         )
+        for table in ("releases", "extensions"):
+            history_columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if "response_key" not in history_columns:
+                # A NULL response_key denotes a legacy receipt with the original key.
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN response_key TEXT")
         conn.execute(
             "INSERT OR IGNORE INTO inventory (id, remaining) VALUES (1, ?)",
             (INITIAL_STOCK,),
@@ -167,12 +200,15 @@ class ReservationStore:
     def _lookup(
         conn: sqlite3.Connection, selector: str, *, by_key: bool = False
     ) -> dict[str, Any] | None:
-        # Creation replays use the original quantity; lookup and cancellation use the balance.
-        column = "reservation_key" if by_key else "reservation_id"
+        source = "reservations AS r"
+        match = "r.reservation_id"
+        if by_key:
+            source += " JOIN creation_bindings AS b ON b.reservation_id = r.reservation_id"
+            match = "b.key"
         row = conn.execute(
-            "SELECT reservation_id AS id, reservation_key AS key, "
-            "current_quantity AS quantity, cancelled "
-            f"FROM reservations WHERE {column} = ?",
+            "SELECT r.reservation_id AS id, COALESCE(r.current_key, r.reservation_key) AS key, "
+            "r.reservation_key AS original_key, r.current_quantity AS quantity, r.cancelled "
+            f"FROM {source} WHERE {match} = ?",
             (selector,),
         ).fetchone()
         if row is None:
@@ -189,6 +225,42 @@ class ReservationStore:
             if row["cancelled"]:
                 return HTTPStatus.GONE, {"error": "cancelled"}
             return HTTPStatus.OK, {"id": row["id"], "key": row["key"], "quantity": row["quantity"]}
+
+    def transfer(
+        self, reservation_id: str, from_key: str, to_key: str
+    ) -> tuple[HTTPStatus, dict[str, str | int]]:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._lookup(conn, reservation_id)
+            if row is None:
+                return HTTPStatus.NOT_FOUND, {"error": "not found"}
+            if row["cancelled"]:
+                return HTTPStatus.GONE, {"error": "cancelled"}
+
+            # A binding is permanent, so the destination row also holds the
+            # receipt for the one transfer that established it.
+            binding = conn.execute(
+                "SELECT reservation_id, from_key, transfer_quantity FROM creation_bindings WHERE key = ?",
+                (to_key,),
+            ).fetchone()
+            if binding is not None:
+                if binding["reservation_id"] != reservation_id or binding["from_key"] != from_key:
+                    return HTTPStatus.CONFLICT, {"error": "destination already bound"}
+                quantity = int(binding["transfer_quantity"])
+            else:
+                if row["key"] != from_key:
+                    return HTTPStatus.CONFLICT, {"error": "source is not current"}
+                quantity = row["quantity"]
+                conn.execute(
+                    "INSERT INTO creation_bindings (key, reservation_id, from_key, transfer_quantity) "
+                    "VALUES (?, ?, ?, ?)",
+                    (to_key, reservation_id, from_key, _stored_units(quantity)),
+                )
+                conn.execute(
+                    "UPDATE reservations SET current_key = ? WHERE reservation_id = ?",
+                    (to_key, reservation_id),
+                )
+            return HTTPStatus.OK, {"id": reservation_id, "key": to_key, "quantity": quantity}
 
     def cancel(self, reservation_id: str) -> tuple[HTTPStatus, dict[str, str | int]]:
         with self._connect() as conn:
@@ -221,8 +293,10 @@ class ReservationStore:
             if row["cancelled"]:
                 return HTTPStatus.GONE, {"error": "cancelled"}
 
+            response_key = row["key"]
             prior = conn.execute(
-                "SELECT released, remaining FROM releases WHERE reservation_id = ? AND release_key = ?",
+                "SELECT released, remaining, response_key FROM releases "
+                "WHERE reservation_id = ? AND release_key = ?",
                 (reservation_id, key),
             ).fetchone()
             if prior is not None:
@@ -230,6 +304,7 @@ class ReservationStore:
                     return HTTPStatus.CONFLICT, {"error": "conflicting payload"}
                 # Replay the balance at the time of this release, not today's balance.
                 remaining = int(prior["remaining"])
+                response_key = prior["response_key"] or row["original_key"]
             else:
                 if quantity >= row["quantity"]:
                     return HTTPStatus.CONFLICT, {"error": "release must leave a positive quantity"}
@@ -240,14 +315,14 @@ class ReservationStore:
                 )
                 self._set_stock(conn, self._stock(conn) + quantity)
                 conn.execute(
-                    "INSERT INTO releases (reservation_id, release_key, released, remaining) "
-                    "VALUES (?, ?, ?, ?)",
-                    (reservation_id, key, _stored_units(quantity), _stored_units(remaining)),
+                    "INSERT INTO releases (reservation_id, release_key, released, remaining, response_key) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (reservation_id, key, _stored_units(quantity), _stored_units(remaining), response_key),
                 )
 
             return HTTPStatus.OK, {
                 "id": row["id"],
-                "key": row["key"],
+                "key": response_key,
                 "quantity": remaining,
                 "released": quantity,
             }
@@ -255,6 +330,8 @@ class ReservationStore:
     def extend(
         self, reservation_id: str, key: str, quantity: int | Decimal
     ) -> tuple[HTTPStatus, dict[str, str | int]]:
+        # Preserve existing TEXT keys, using a BLOB for strings with lone surrogates.
+        stored_key = key if _creation_key(key) else key.encode("utf-8", errors="surrogatepass")
         with self._connect() as conn:
             # Lock before checking the balance, stock, or replay key; commit all changes together.
             conn.execute("BEGIN IMMEDIATE")
@@ -264,16 +341,18 @@ class ReservationStore:
             if row["cancelled"]:
                 return HTTPStatus.GONE, {"error": "cancelled"}
 
+            response_key = row["key"]
             prior = conn.execute(
-                "SELECT added, resulting_quantity FROM extensions "
+                "SELECT added, resulting_quantity, response_key FROM extensions "
                 "WHERE reservation_id = ? AND extension_key = ?",
-                (reservation_id, key),
+                (reservation_id, stored_key),
             ).fetchone()
             if prior is not None:
                 added = int(prior["added"])
                 if added != quantity:
                     return HTTPStatus.CONFLICT, {"error": "conflicting payload"}
                 resulting_quantity = int(prior["resulting_quantity"])
+                response_key = prior["response_key"] or row["original_key"]
             else:
                 stock = self._stock(conn)
                 if quantity > stock:
@@ -286,14 +365,14 @@ class ReservationStore:
                     (_stored_units(resulting_quantity), reservation_id),
                 )
                 conn.execute(
-                    "INSERT INTO extensions (reservation_id, extension_key, added, resulting_quantity) "
-                    "VALUES (?, ?, ?, ?)",
-                    (reservation_id, key, _stored_units(added), _stored_units(resulting_quantity)),
+                    "INSERT INTO extensions (reservation_id, extension_key, added, resulting_quantity, response_key) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (reservation_id, stored_key, _stored_units(added), _stored_units(resulting_quantity), response_key),
                 )
 
             return HTTPStatus.OK, {
                 "id": row["id"],
-                "key": row["key"],
+                "key": response_key,
                 "quantity": resulting_quantity,
                 "added": added,
             }
@@ -302,8 +381,9 @@ class ReservationStore:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
-                "SELECT reservation_id, quantity, cancelled "
-                "FROM reservations WHERE reservation_key = ?",
+                "SELECT r.reservation_id, r.quantity, r.cancelled "
+                "FROM creation_bindings AS b JOIN reservations AS r ON r.reservation_id = b.reservation_id "
+                "WHERE b.key = ?",
                 (key,),
             ).fetchone()
             if existing is not None:
@@ -328,6 +408,10 @@ class ReservationStore:
                 "INSERT INTO reservations (reservation_key, quantity, current_quantity, reservation_id) "
                 "VALUES (?, ?, ?, ?)",
                 (key, stored, stored, reservation_id),
+            )
+            conn.execute(
+                "INSERT INTO creation_bindings (key, reservation_id) VALUES (?, ?)",
+                (key, reservation_id),
             )
             conn.execute("COMMIT")
             return HTTPStatus.CREATED, reservation_id
@@ -419,7 +503,10 @@ class Handler(BaseHTTPRequestHandler):
         extend_id = None
         if path.endswith("/extend"):
             extend_id = self._reservation_id(path.removesuffix("/extend"))
-        if not (path == "/reservations" or restock or by_key or release_id or extend_id):
+        transfer_id = None
+        if path.endswith("/transfer"):
+            transfer_id = self._reservation_id(path.removesuffix("/transfer"))
+        if not (path == "/reservations" or restock or by_key or release_id or extend_id or transfer_id):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
 
@@ -428,16 +515,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid json"})
             return
 
+        if transfer_id is not None:
+            from_key, to_key = payload.get("from_key"), payload.get("to_key")
+            if not (_creation_key(from_key) and _creation_key(to_key)):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
+                return
+            self._send_json(*store().transfer(transfer_id, from_key, to_key))
+            return
+
         key = payload.get("key")
         if not isinstance(key, str) or key == "":
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
             return
-        if not restock:
-            try:
-                key.encode("utf-8")
-            except UnicodeEncodeError:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
-                return
+        if not (restock or extend_id is not None) and not _creation_key(key):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
+            return
 
         if by_key:
             self._send_json(*store().get_reservation(key, by_key=True))
