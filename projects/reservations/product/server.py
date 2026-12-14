@@ -37,7 +37,9 @@ def _init_db(path: Path) -> None:
                 reservation_key TEXT PRIMARY KEY,
                 quantity INTEGER NOT NULL CHECK (quantity > 0),
                 reservation_id TEXT NOT NULL,
-                cancelled INTEGER NOT NULL DEFAULT 0 CHECK (cancelled IN (0, 1))
+                cancelled INTEGER NOT NULL DEFAULT 0 CHECK (cancelled IN (0, 1)),
+                released_quantity INTEGER NOT NULL DEFAULT 0
+                    CHECK (released_quantity >= 0 AND released_quantity < quantity)
             )
             """
         )
@@ -48,8 +50,24 @@ def _init_db(path: Path) -> None:
                 "ALTER TABLE reservations ADD COLUMN "
                 "cancelled INTEGER NOT NULL DEFAULT 0 CHECK (cancelled IN (0, 1))"
             )
+        if "released_quantity" not in columns:
+            conn.execute(
+                "ALTER TABLE reservations ADD COLUMN released_quantity INTEGER NOT NULL DEFAULT 0 "
+                "CHECK (released_quantity >= 0 AND released_quantity < quantity)"
+            )
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS reservations_by_id ON reservations (reservation_id)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS releases (
+                reservation_id TEXT NOT NULL REFERENCES reservations (reservation_id),
+                release_key TEXT NOT NULL,
+                released INTEGER NOT NULL CHECK (released > 0),
+                remaining INTEGER NOT NULL CHECK (remaining > 0),
+                PRIMARY KEY (reservation_id, release_key)
+            )
+            """
         )
         conn.execute(
             "INSERT OR IGNORE INTO inventory (id, remaining) VALUES (1, ?)",
@@ -75,8 +93,10 @@ class ReservationStore:
 
     @staticmethod
     def _lookup(conn: sqlite3.Connection, reservation_id: str) -> sqlite3.Row | None:
+        # Creation replays use the original quantity; lookup and cancellation use the balance.
         return conn.execute(
-            "SELECT reservation_id AS id, reservation_key AS key, quantity, cancelled "
+            "SELECT reservation_id AS id, reservation_key AS key, "
+            "quantity - released_quantity AS quantity, cancelled "
             "FROM reservations WHERE reservation_id = ?",
             (reservation_id,),
         ).fetchone()
@@ -111,6 +131,52 @@ class ReservationStore:
                 "key": row["key"],
                 "quantity": row["quantity"],
                 "status": "cancelled",
+            }
+
+    def release(
+        self, reservation_id: str, key: str, quantity: int
+    ) -> tuple[HTTPStatus, dict[str, str | int]]:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._lookup(conn, reservation_id)
+            if row is None:
+                return HTTPStatus.NOT_FOUND, {"error": "not found"}
+            if row["cancelled"]:
+                return HTTPStatus.GONE, {"error": "cancelled"}
+
+            prior = conn.execute(
+                "SELECT released, remaining FROM releases WHERE reservation_id = ? AND release_key = ?",
+                (reservation_id, key),
+            ).fetchone()
+            if prior is not None:
+                if prior["released"] != quantity:
+                    return HTTPStatus.CONFLICT, {"error": "conflicting payload"}
+                # Replay the balance at the time of this release, not today's balance.
+                remaining = prior["remaining"]
+            else:
+                if quantity >= row["quantity"]:
+                    return HTTPStatus.CONFLICT, {"error": "release must leave a positive quantity"}
+                remaining = row["quantity"] - quantity
+                conn.execute(
+                    "UPDATE reservations SET released_quantity = released_quantity + ? "
+                    "WHERE reservation_id = ?",
+                    (quantity, reservation_id),
+                )
+                conn.execute(
+                    "UPDATE inventory SET remaining = remaining + ? WHERE id = 1",
+                    (quantity,),
+                )
+                conn.execute(
+                    "INSERT INTO releases (reservation_id, release_key, released, remaining) "
+                    "VALUES (?, ?, ?, ?)",
+                    (reservation_id, key, quantity, remaining),
+                )
+
+            return HTTPStatus.OK, {
+                "id": row["id"],
+                "key": row["key"],
+                "quantity": remaining,
+                "released": quantity,
             }
 
     def reserve(self, key: str, quantity: int) -> tuple[HTTPStatus, str]:
@@ -186,7 +252,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         try:
             data = json.loads(raw)
-        except json.JSONDecodeError:
+        except ValueError:
             return None
         return data if isinstance(data, dict) else None
 
@@ -219,7 +285,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        if path != "/reservations":
+        release_id = None
+        if path.endswith("/release"):
+            release_id = self._reservation_id(path.removesuffix("/release"))
+        if path != "/reservations" and release_id is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
 
@@ -235,6 +304,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid quantity"})
+            return
+
+        if release_id is not None:
+            self._send_json(*store().release(release_id, key, quantity))
             return
 
         try:
