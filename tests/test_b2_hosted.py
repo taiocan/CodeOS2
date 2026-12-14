@@ -411,7 +411,11 @@ class HostedTests(unittest.TestCase):
                     self.assertEqual(world.launches, launches)
                     self.assert_integrated(world)
                 else:
-                    # The rejection is reconciled first; the next turn then gets its feedback.
+                    # The rejection is reconciled first. Owner-authorized 2026-12-14: the run may stop for failure
+                    # classification before any model turn; an explicit resume then gives the next turn its feedback.
+                    if "classify the failure" in str(error):
+                        self.assertEqual(world.launches, launches, "No model turn before classification")
+                        world.resume()
                     self.assertEqual(world.launches, launches + 1)
                     self.assertIn("journey", world.prompts[-1])
                     self.assertIn("--resume native", world.prompts[-1], "The native session survives recovery")
@@ -420,6 +424,9 @@ class HostedTests(unittest.TestCase):
         world = self.world()
         world.github.outcome = "failure"
         error = world.resume()
+        if "classify the failure" in str(error):  # owner-authorized stop for classification (2026-12-14)
+            self.assertEqual(world.launches, 1, "No model turn before classification")
+            error = world.resume()
         self.assertIsInstance(error, ValueError, "The guest returns the same rejected tree")
         candidate, = world.candidates()
         rejected = world.events("Rejected by hosted verification")

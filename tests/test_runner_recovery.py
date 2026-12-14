@@ -61,9 +61,13 @@ class RecoveryTests(unittest.TestCase):
                 runner.run(args, prepare)
                 prepare.assert_not_called()
             else:
-                with self.assertRaisesRegex(RuntimeError, "stop before contacting model"):
+                # Owner-authorized 2026-12-14: the run may stop for classification before contacting the model.
+                with self.assertRaisesRegex((RuntimeError, ValueError), "stop before contacting model|classify the failure") as stopped:
                     runner.run(args, prepare)
-                prepare.assert_called_once()
+                if isinstance(stopped.exception, ValueError):
+                    prepare.assert_not_called()
+                else:
+                    prepare.assert_called_once()
                 saved = json.loads(path.read_text())
                 self.assertNotIn("pending", saved)
                 self.assertIn("approved/journey", saved["feedback"])
