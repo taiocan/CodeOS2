@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import uuid
 from decimal import Decimal, InvalidOperation
 from http import HTTPStatus
@@ -17,6 +18,13 @@ HOST = "127.0.0.1"
 PORT = 8080
 # The reservation contract starts the synthetic inventory at five units.
 INITIAL_STOCK = 5
+
+
+def _stored_units(units: int) -> int | bytes:
+    # Keep existing INTEGER rows readable. Store counts above SQLite's signed
+    # 64-bit range as ASCII BLOBs to prevent numeric affinity rounding to REAL.
+    # int() decodes either format; all arithmetic is done in Python.
+    return units if units < 2**63 else str(units).encode("ascii")
 
 
 def _create_reservations(conn: sqlite3.Connection, *, replacement: bool = False) -> None:
@@ -91,6 +99,15 @@ def _init_db(path: Path) -> None:
             """
         )
         conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS restocks (
+                restock_key BLOB NOT NULL PRIMARY KEY,
+                added INTEGER NOT NULL CHECK (added > 0),
+                remaining INTEGER NOT NULL CHECK (remaining > 0)
+            )
+            """
+        )
+        conn.execute(
             "INSERT OR IGNORE INTO inventory (id, remaining) VALUES (1, ?)",
             (INITIAL_STOCK,),
         )
@@ -117,17 +134,50 @@ class ReservationStore:
             return self._stock(conn)
 
     @staticmethod
+    def _set_stock(conn: sqlite3.Connection, remaining: int) -> None:
+        conn.execute("UPDATE inventory SET remaining = ? WHERE id = 1", (_stored_units(remaining),))
+
+    def restock(self, key: str, quantity: Decimal) -> tuple[HTTPStatus, dict[str, str | int]]:
+        # Compare exact decoded string values, including escaped surrogates.
+        encoded_key = key.encode("utf-8", errors="surrogatepass")
+        with self._connect() as conn:
+            # Both the credit and its historical receipt commit before we reply.
+            conn.execute("BEGIN IMMEDIATE")
+            prior = conn.execute(
+                "SELECT added, remaining FROM restocks WHERE restock_key = ?",
+                (encoded_key,),
+            ).fetchone()
+            if prior is not None:
+                added = int(prior["added"])
+                if added != quantity:
+                    return HTTPStatus.CONFLICT, {"error": "conflicting payload"}
+                remaining = int(prior["remaining"])
+            else:
+                added = int(quantity)
+                remaining = self._stock(conn) + added
+                self._set_stock(conn, remaining)
+                conn.execute(
+                    "INSERT INTO restocks (restock_key, added, remaining) VALUES (?, ?, ?)",
+                    (encoded_key, _stored_units(added), _stored_units(remaining)),
+                )
+
+            return HTTPStatus.OK, {"key": key, "added": added, "remaining": remaining}
+
+    @staticmethod
     def _lookup(
         conn: sqlite3.Connection, selector: str, *, by_key: bool = False
-    ) -> sqlite3.Row | None:
+    ) -> dict[str, Any] | None:
         # Creation replays use the original quantity; lookup and cancellation use the balance.
         column = "reservation_key" if by_key else "reservation_id"
-        return conn.execute(
+        row = conn.execute(
             "SELECT reservation_id AS id, reservation_key AS key, "
             "current_quantity AS quantity, cancelled "
             f"FROM reservations WHERE {column} = ?",
             (selector,),
         ).fetchone()
+        if row is None:
+            return None
+        return dict(row, quantity=int(row["quantity"]))
 
     def get_reservation(
         self, selector: str, *, by_key: bool = False
@@ -152,10 +202,7 @@ class ReservationStore:
                     "UPDATE reservations SET cancelled = 1 WHERE reservation_id = ?",
                     (reservation_id,),
                 )
-                conn.execute(
-                    "UPDATE inventory SET remaining = remaining + ? WHERE id = 1",
-                    (row["quantity"],),
-                )
+                self._set_stock(conn, self._stock(conn) + row["quantity"])
             return HTTPStatus.OK, {
                 "id": row["id"],
                 "key": row["key"],
@@ -179,26 +226,23 @@ class ReservationStore:
                 (reservation_id, key),
             ).fetchone()
             if prior is not None:
-                if prior["released"] != quantity:
+                if int(prior["released"]) != quantity:
                     return HTTPStatus.CONFLICT, {"error": "conflicting payload"}
                 # Replay the balance at the time of this release, not today's balance.
-                remaining = prior["remaining"]
+                remaining = int(prior["remaining"])
             else:
                 if quantity >= row["quantity"]:
                     return HTTPStatus.CONFLICT, {"error": "release must leave a positive quantity"}
                 remaining = row["quantity"] - quantity
                 conn.execute(
                     "UPDATE reservations SET current_quantity = ? WHERE reservation_id = ?",
-                    (remaining, reservation_id),
+                    (_stored_units(remaining), reservation_id),
                 )
-                conn.execute(
-                    "UPDATE inventory SET remaining = remaining + ? WHERE id = 1",
-                    (quantity,),
-                )
+                self._set_stock(conn, self._stock(conn) + quantity)
                 conn.execute(
                     "INSERT INTO releases (reservation_id, release_key, released, remaining) "
                     "VALUES (?, ?, ?, ?)",
-                    (reservation_id, key, quantity, remaining),
+                    (reservation_id, key, _stored_units(quantity), _stored_units(remaining)),
                 )
 
             return HTTPStatus.OK, {
@@ -226,27 +270,25 @@ class ReservationStore:
                 (reservation_id, key),
             ).fetchone()
             if prior is not None:
-                if prior["added"] != quantity:
+                added = int(prior["added"])
+                if added != quantity:
                     return HTTPStatus.CONFLICT, {"error": "conflicting payload"}
-                added = prior["added"]
-                resulting_quantity = prior["resulting_quantity"]
+                resulting_quantity = int(prior["resulting_quantity"])
             else:
-                if quantity > self._stock(conn):
+                stock = self._stock(conn)
+                if quantity > stock:
                     return HTTPStatus.CONFLICT, {"error": "insufficient stock"}
                 added = int(quantity)
                 resulting_quantity = row["quantity"] + added
-                conn.execute(
-                    "UPDATE inventory SET remaining = remaining - ? WHERE id = 1",
-                    (added,),
-                )
+                self._set_stock(conn, stock - added)
                 conn.execute(
                     "UPDATE reservations SET current_quantity = ? WHERE reservation_id = ?",
-                    (resulting_quantity, reservation_id),
+                    (_stored_units(resulting_quantity), reservation_id),
                 )
                 conn.execute(
                     "INSERT INTO extensions (reservation_id, extension_key, added, resulting_quantity) "
                     "VALUES (?, ?, ?, ?)",
-                    (reservation_id, key, added, resulting_quantity),
+                    (reservation_id, key, _stored_units(added), _stored_units(resulting_quantity)),
                 )
 
             return HTTPStatus.OK, {
@@ -274,19 +316,18 @@ class ReservationStore:
                 conn.execute("ROLLBACK")
                 raise ValueError("conflicting payload")
 
-            if quantity > self._stock(conn):
+            stock = self._stock(conn)
+            if quantity > stock:
                 conn.execute("ROLLBACK")
                 raise ValueError("insufficient stock")
 
             reservation_id = uuid.uuid4().hex
-            conn.execute(
-                "UPDATE inventory SET remaining = remaining - ? WHERE id = 1",
-                (quantity,),
-            )
+            self._set_stock(conn, stock - quantity)
+            stored = _stored_units(quantity)
             conn.execute(
                 "INSERT INTO reservations (reservation_key, quantity, current_quantity, reservation_id) "
                 "VALUES (?, ?, ?, ?)",
-                (key, quantity, quantity, reservation_id),
+                (key, stored, stored, reservation_id),
             )
             conn.execute("COMMIT")
             return HTTPStatus.CREATED, reservation_id
@@ -370,6 +411,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
+        restock = path == "/stock/restock"
         by_key = path == "/reservations/by-key"
         release_id = None
         if path.endswith("/release"):
@@ -377,11 +419,11 @@ class Handler(BaseHTTPRequestHandler):
         extend_id = None
         if path.endswith("/extend"):
             extend_id = self._reservation_id(path.removesuffix("/extend"))
-        if path != "/reservations" and not by_key and release_id is None and extend_id is None:
+        if not (path == "/reservations" or restock or by_key or release_id or extend_id):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
 
-        payload = self._read_json(exact_numbers=extend_id is not None)
+        payload = self._read_json(exact_numbers=restock or extend_id is not None)
         if payload is None:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid json"})
             return
@@ -390,18 +432,19 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(key, str) or key == "":
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
             return
-        try:
-            key.encode("utf-8")
-        except UnicodeEncodeError:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
-            return
+        if not restock:
+            try:
+                key.encode("utf-8")
+            except UnicodeEncodeError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
+                return
 
         if by_key:
             self._send_json(*store().get_reservation(key, by_key=True))
             return
 
         quantity = payload.get("quantity")
-        if extend_id is not None:
+        if restock or extend_id is not None:
             # Accept an integer value regardless of number notation, without float rounding.
             if (
                 not isinstance(quantity, Decimal)
@@ -410,7 +453,10 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid quantity"})
                 return
-            self._send_json(*store().extend(extend_id, key, quantity))
+            if restock:
+                self._send_json(*store().restock(key, quantity))
+            elif extend_id is not None:
+                self._send_json(*store().extend(extend_id, key, quantity))
             return
 
         if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
@@ -431,6 +477,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    # Large counts must still be readable and serializable as JSON integers.
+    sys.set_int_max_str_digits(0)
     store()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     try:
