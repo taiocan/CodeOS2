@@ -697,7 +697,7 @@
         "semantic-invariance",
         "engineering-intelligence-sovereignty"
       ],
-      "constraints": "Registered by the owner on 2026-12-13; registration does not authorize implementation. Lesson recorded from CO2-006-B: execution, resource accounting, verification evidence and acceptance are distinct responsibilities and should not be unnecessarily coupled. Concrete architectural inputs (owner): independent verification evidence that no journal records as a trusted verdict (CO2-009-A, CO2-006-B); the authorization lifecycle (a closed ledger is sealed and the objective mechanism verifies only a direct child of an open authorization's baseline); integration semantics (identical-tree integration requires a passing trusted verdict).",
+      "constraints": "Registered by the owner on 2026-12-13; registration does not authorize implementation. Lesson recorded from CO2-006-B: execution, resource accounting, verification evidence and acceptance are distinct responsibilities and should not be unnecessarily coupled. Concrete architectural inputs (owner): independent verification evidence that no journal records as a trusted verdict (CO2-009-A, CO2-006-B); the authorization lifecycle (a closed ledger is sealed and the objective mechanism verifies only a direct child of an open authorization's baseline); integration semantics (identical-tree integration requires a passing trusted verdict). Stopped by the owner on 2026-12-14: CO2-015-A integrated (60566cb, 6a816ea) and formally unaccepted. Demonstrated: correct failure classification (an invalid environment gave an inconclusive result, CO2-006-B) and bound recording with an authorized correction (CO2-009-A). Not demonstrated: shared guest-path equivalence; proven per-objective verifiers stay in use and the mechanism is not an authoritative operational dependency. Hypothesis: direct reuse of, or delegation to, the complete proven guest verifier should be investigated before selective reproduction, extraction or consolidation.",
       "depends_on": [
         "CO2-006"
       ],
@@ -747,6 +747,22 @@
       "depends_on": [
         "CO2-015"
       ]
+    },
+    {
+      "id": "CO2-017",
+      "title": "Product-Driven Sufficiency",
+      "outcome": "Introduce Product-Driven Sufficiency into the strategic foundations of CodeOS, with the Independent Sufficiency Reviewer as a cross-cutting advisory review perspective that challenges the necessity, proportionality and expected value of CodeOS development activities.",
+      "capabilities": [
+        "Product-Driven Sufficiency in the Strategic Foundation",
+        "Independent Sufficiency Reviewer (advisory perspective in the existing review)"
+      ],
+      "edc": "spec/edc/CO2-017.md",
+      "core_capabilities": [
+        "product-delivery",
+        "engineering-intelligence-sovereignty"
+      ],
+      "constraints": "Registered by the owner on 2026-12-14; registration does not authorize implementation. No new workflow stage, mandatory gate, artifact type, enforcement mechanism or dedicated reviewer implementation; previously deferred upgrades are not reopened.",
+      "depends_on": []
     }
   ],
   "repository": "https://github.com/taiocan/CodeOS2",
