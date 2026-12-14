@@ -117,18 +117,23 @@ class ReservationStore:
             return self._stock(conn)
 
     @staticmethod
-    def _lookup(conn: sqlite3.Connection, reservation_id: str) -> sqlite3.Row | None:
+    def _lookup(
+        conn: sqlite3.Connection, selector: str, *, by_key: bool = False
+    ) -> sqlite3.Row | None:
         # Creation replays use the original quantity; lookup and cancellation use the balance.
+        column = "reservation_key" if by_key else "reservation_id"
         return conn.execute(
             "SELECT reservation_id AS id, reservation_key AS key, "
             "current_quantity AS quantity, cancelled "
-            "FROM reservations WHERE reservation_id = ?",
-            (reservation_id,),
+            f"FROM reservations WHERE {column} = ?",
+            (selector,),
         ).fetchone()
 
-    def get_reservation(self, reservation_id: str) -> tuple[HTTPStatus, dict[str, str | int]]:
+    def get_reservation(
+        self, selector: str, *, by_key: bool = False
+    ) -> tuple[HTTPStatus, dict[str, str | int]]:
         with self._connect() as conn:
-            row = self._lookup(conn, reservation_id)
+            row = self._lookup(conn, selector, by_key=by_key)
             if row is None:
                 return HTTPStatus.NOT_FOUND, {"error": "not found"}
             if row["cancelled"]:
@@ -365,13 +370,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
+        by_key = path == "/reservations/by-key"
         release_id = None
         if path.endswith("/release"):
             release_id = self._reservation_id(path.removesuffix("/release"))
         extend_id = None
         if path.endswith("/extend"):
             extend_id = self._reservation_id(path.removesuffix("/extend"))
-        if path != "/reservations" and release_id is None and extend_id is None:
+        if path != "/reservations" and not by_key and release_id is None and extend_id is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
 
@@ -381,7 +387,6 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         key = payload.get("key")
-        quantity = payload.get("quantity")
         if not isinstance(key, str) or key == "":
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
             return
@@ -391,6 +396,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
             return
 
+        if by_key:
+            self._send_json(*store().get_reservation(key, by_key=True))
+            return
+
+        quantity = payload.get("quantity")
         if extend_id is not None:
             # Accept an integer value regardless of number notation, without float rounding.
             if (
