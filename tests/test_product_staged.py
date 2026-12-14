@@ -191,9 +191,9 @@ class StagedHostedTests(unittest.TestCase):
         world.github = StagedGitHub(world)
         world.github.outcome = "failure"
         error = world.resume()
-        if "classify the failure" in str(error):  # owner-authorized stop for classification (2026-12-14)
-            self.assertEqual(len(world.prompts), 1, "No model turn before classification")
-            error = world.resume()
+        self.assertRegex(str(error), "classify the failure", "The run stops at the first rejection")
+        self.assertEqual(len(world.prompts), 1, "No model turn before classification")
+        error = world.resume()
         self.assertIsInstance(error, ValueError, "The guest returns the same rejected tree")
         rejected = world.events("Rejected by hosted verification")
         self.assertEqual(len(rejected), 1)

@@ -240,6 +240,9 @@ def run(args, prepare_model=None):
         session.pop("pending")
         session.update(last_tree=tree, feedback=feedback)
         save_session(state, session)
+        # Stop at the first verification rejection: the failure is classified before any repair round.
+        # The checkpoint keeps the feedback, so an explicit --resume starts exactly one turn with it.
+        raise ValueError("Hosted verification rejected the candidate; classify the failure before resuming")
 
 
 def candidate_commit(project, base, diff):
