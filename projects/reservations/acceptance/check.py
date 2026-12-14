@@ -1,15 +1,18 @@
 """Black-box checks with the verifier's own persistent observations."""
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from itertools import permutations
 import json
 from pathlib import Path
 import sys
 from threading import Barrier
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 
-def request(path, data=None, method=None, *, skip_body_for=(), read_limit=4096):
+def request(path, data=None, method=None, *, skip_body_for=(), read_limit=4096, decode=json.loads):
     if data is not None and not isinstance(data, bytes):
         data = json.dumps(data).encode()
     query = Request("http://127.0.0.1:8080" + path,
@@ -21,7 +24,7 @@ def request(path, data=None, method=None, *, skip_body_for=(), read_limit=4096):
     with response:
         if response.status in skip_body_for:
             return response.status, None
-        return response.status, json.loads(response.read(read_limit))
+        return response.status, decode(response.read(read_limit))
 
 
 def reserve(key, quantity=1, *, skip_body_for=()):
@@ -346,10 +349,375 @@ def check_bykey(phase, saved):
     stock(5)
 
 
+def check_restock(phase, saved):
+    a_key, b_key, c_key = "restock-live", "restock-cancelled", "restock-funded"
+    distinct = (" Stock +é ", "Stock +é", "stock +é")
+    payload_key, fund_key = "restock-payload", "fund-topup"
+    invalid_only, release_key = "debit-race", "enlarged-release"
+    large = (2**53, 2**53 + 2)
+    conflict = {"skip_body_for": (409,)}
+    observed = {}
+
+    def exact_json(raw):
+        def invalid_number(token):
+            raise ValueError(f"Invalid JSON number: {token}")
+
+        return json.loads(raw, parse_int=Decimal, parse_float=Decimal, parse_constant=invalid_number)
+
+    def call(path, data=None, *, record=None, **options):
+        def decode(raw):
+            if record is not None:
+                # Preserve observations without rounding numbers in arbitrary JSON bodies.
+                observed[record] = raw.hex()
+            return exact_json(raw)
+
+        return request(path, data, read_limit=None, decode=decode, **options)
+
+    def original(record, status=200):
+        return status, exact_json(bytes.fromhex(observed[record]))
+
+    def same_reply(actual, expected):
+        def comparable(value):
+            # Unlike Python, JSON distinguishes booleans from numeric 0 and 1.
+            if isinstance(value, bool):
+                return (value,)
+            if isinstance(value, list):
+                return [comparable(item) for item in value]
+            if isinstance(value, dict):
+                return {key: comparable(item) for key, item in value.items()}
+            return value
+
+        assert (actual[0], comparable(actual[1])) == (expected[0], comparable(expected[1])), (actual, expected)
+
+    def add(key, quantity, *, record=None):
+        return call("/stock/restock", {"key": key, "quantity": quantity},
+                    skip_body_for=(400, 409), record=record)
+
+    def reserve(key, quantity, **options):
+        return call("/reservations", {"key": key, "quantity": quantity}, **options)
+
+    def reservation_path(identifier):
+        return "/reservations/" + quote(str(identifier), safe="")
+
+    def by_id(identifier):
+        return call(reservation_path(identifier))
+
+    def by_key(key):
+        return call("/reservations/by-key", {"key": key})
+
+    def cancel(identifier, **options):
+        return call(reservation_path(identifier), method="DELETE", **options)
+
+    def release(identifier, key, quantity, **options):
+        return call(reservation_path(identifier) + "/release",
+                    {"key": key, "quantity": quantity}, **options)
+
+    def extend(identifier, key, quantity):
+        return call(reservation_path(identifier) + "/extend", {"key": key, "quantity": quantity})
+
+    def units(value):
+        assert isinstance(value, (int, Decimal)) and not isinstance(value, bool), value
+        return value
+
+    def fields(result, code=200, **expected):
+        status, body = result
+        assert status == code and isinstance(body, dict), result
+        for name, value in expected.items():
+            actual = body[name]
+            if name in ("quantity", "added", "released"):
+                actual = units(actual)
+            assert actual == value, (result, expected)
+        return body
+
+    def receipt(result, key, added, remaining=None):
+        balance = units(fields(result, key=key, added=added)["remaining"])
+        if remaining is not None:
+            assert balance == remaining, result
+        return balance
+
+    def stock_read(result):
+        return units(fields(result)["remaining"])
+
+    def stock(expected):
+        actual = stock_read(call("/stock"))
+        assert actual == expected, (actual, expected)
+
+    def timed_race(*operations):
+        def measure(operation):
+            def run():
+                start = time.monotonic_ns()
+                result = operation()
+                return start, time.monotonic_ns(), result
+            return run
+
+        calls = simultaneous(*(measure(op) for op in operations))
+        precedes = [(i, j) for i, (_, end, _) in enumerate(calls)
+                    for j, (start, _, _) in enumerate(calls) if end < start]
+        orders = [order for order in permutations(range(len(calls)))
+                  if all(order.index(i) < order.index(j) for i, j in precedes)]
+        return [result for _, _, result in calls], orders
+
+    def credit_order(initial, orders, *events, compatible=lambda order: True):
+        # Each event supplies a stock delta and, if observed, its resulting balance.
+        def matches(order):
+            balance = initial
+            for index in order:
+                delta, seen = events[index]
+                balance += delta
+                if seen is not None and seen != balance:
+                    return False
+            return compatible(order)
+
+        assert any(matches(order) for order in orders), (initial, events, orders)
+
+    def lookup(identifier, key, quantity):
+        direct, keyed = by_id(identifier), by_key(key)
+        for result in (direct, keyed):
+            if quantity is None:
+                fields(result, 410, error="cancelled")
+            else:
+                fields(result, id=identifier, key=key, quantity=quantity)
+        same_reply(direct, keyed)
+
+    def missing(key):
+        # call() already verifies there is a JSON body; diagnostics need not be static.
+        result = by_key(key)
+        assert result[0] == 404, result
+
+    def created(result):
+        return fields(result, 201)["id"]
+
+    def topped_up(result, identifier, quantity, increment):
+        body = fields(result, id=identifier, key=a_key, quantity=quantity, added=increment)
+        assert body.keys() == {"id", "key", "quantity", "added"}, result
+
+    def creation_replay(identifier, key, quantity):
+        fields(reserve(key, quantity), id=identifier)
+
+    def tombstone(identifier, key, original_quantity):
+        lookup(identifier, key, None)
+        assert reserve(key, original_quantity, **conflict)[0] == 409
+        assert release(identifier, key, 1)[0] == 410  # Any JSON body is allowed.
+        fields(extend(identifier, key, 2), 410)
+
+    def history():
+        creation_replay(a, a_key, 4)
+        same_reply(release(a, a_key, 1), original("early-release"))
+        topped_up(extend(a, a_key, 2), a, 5, 2)
+        topped_up(extend(a, fund_key, 7), a, 12, 7)
+
+    if phase == "before":
+        stock(5)
+        a = created(reserve(a_key, 4, record="a"))
+        b = created(reserve(b_key, 1, record="b"))
+        fields(cancel(b, record="cancel-b"), id=b, key=b_key, quantity=1, status="cancelled")
+        fields(release(a, a_key, 1, record="early-release"), id=a, key=a_key, quantity=3, released=1)
+        topped_up(extend(a, a_key, 2), a, 5, 2)
+        stock(0)
+        assert reserve(c_key, 6, **conflict)[0] == 409
+        missing(c_key)
+        fields(extend(a, fund_key, 7), 409)
+
+        for invalid in (b"{", [], {}, {"key": a_key}, {"quantity": 1},
+                        {"key": "", "quantity": 1}, {"key": 1, "quantity": 1},
+                        *({"key": a_key, "quantity": q} for q in (0, -1, True, "1", 1.5)),
+                        b'{"key":"restock-live","quantity":1.0000000000000000001}',
+                        {"key": invalid_only, "quantity": 0}):
+            assert call("/stock/restock", invalid, skip_body_for=(400,))[0] == 400
+            stock(0)
+
+        # The same text already names a creation, release and top-up.
+        duplicate = simultaneous(lambda: add(a_key, 13, record="first"),
+                                 *(lambda: add(a_key, 13) for _ in range(5)))
+        for result in duplicate:
+            receipt(result, a_key, 13, 13)
+            same_reply(result, original("first"))
+        stock(13)
+        assert add(a_key, 0)[0] == 400  # Validate even when the key is already bound.
+        lookup(a, a_key, 5)
+        tombstone(b, b_key, 1)
+        missing(c_key)
+        stock(13)
+
+        # Both exact refusals now succeed; the racing creation retry spends nothing.
+        allocations = simultaneous(*(lambda i=i: reserve(c_key, 6, record=f"c{i}") for i in range(2)))
+        assert sorted(status for status, _ in allocations) == [200, 201], allocations
+        c_record = f"c{0 if allocations[0][0] == 201 else 1}"
+        c = created(original(c_record, 201))
+        assert all(body["id"] == c for _, body in allocations), allocations
+        stock(7)
+        topped_up(extend(a, fund_key, 7), a, 12, 7)
+        stock(0)
+        history()
+        lookup(a, a_key, 12)
+        lookup(c, c_key, 6)
+        stock(0)
+        replay = call("/stock/restock", b'{ "quantity": 1.3e1, "key": "restock-live" }')
+        receipt(replay, a_key, 13, 13)
+        same_reply(replay, original("first"))
+        stock(0)
+
+        alternatives, orders = timed_race(*(lambda i=i: add(payload_key, large[i], record="large")
+                                            for i in range(2)))
+        assert sorted(status for status, _ in alternatives) == [200, 409], alternatives
+        winner = 0 if alternatives[0][0] == 200 else 1
+        assert any(order[0] == winner for order in orders), (alternatives, orders)
+        increment = large[winner]
+        receipt(alternatives[winner], payload_key, increment, increment)
+        assert add(payload_key, large[1 - winner])[0] == 409
+        same_reply(add(payload_key, increment), original("large"))
+        stock(increment)
+
+        fields(release(a, release_key, 2, record="enlarged-release"),
+               id=a, key=a_key, quantity=10, released=2)
+        stock(increment + 2)
+        # Equal credits with case and padding contrasts must each add to the pool.
+        (*credits, read), orders = timed_race(
+            *(lambda key=key: add(key, 3.0, record=key) for key in distinct), lambda: call("/stock"))
+        credit_order(increment + 2, orders,
+                     *((3, receipt(result, key, 3)) for key, result in zip(distinct, credits)),
+                     (0, stock_read(read)))
+        for key in (*distinct, payload_key):
+            missing(key)
+        lookup(a, a_key, 10)
+        lookup(c, c_key, 6)
+        lookup(b, b_key, None)
+        stock(increment + 11)
+        saved.write_text(json.dumps([increment, c_record, observed]))
+        return
+
+    increment, c_record, observed = json.loads(saved.read_text())
+    a, b, c = (created(original(record, 201)) for record in ("a", "b", c_record))
+    remaining = increment + 11  # Odd above 2**53: not representable as a binary64 float.
+    # Inspect durable state before any retry can repair it.
+    stock(remaining)
+    lookup(a, a_key, 10)
+    lookup(b, b_key, None)
+    lookup(c, c_key, 6)
+    for key, amount, record in ((a_key, 13, "first"), (payload_key, increment, "large"),
+                                *((key, 3, key) for key in distinct)):
+        assert add(key, amount + 1)[0] == 409  # Test binding before replay.
+        replay = add(key, amount)
+        receipt(replay, key, amount)
+        same_reply(replay, original(record))
+        stock(remaining)
+
+    # A changed amount fits, but the enlarged-pool release already bound its key.
+    assert release(a, release_key, 3, **conflict)[0] == 409
+    same_reply(release(a, release_key, 2), original("enlarged-release"))
+    history()
+    creation_replay(c, c_key, 6)
+    assert reserve(a_key, 10, **conflict)[0] == 409  # The current quantity would fit.
+    assert release(a, a_key, 2, **conflict)[0] == 409
+    fields(extend(a, a_key, 3), 409)
+    tombstone(b, b_key, 1)
+    same_reply(cancel(b), original("cancel-b"))
+    stock(remaining)
+
+    # Spend the durable stock with a former restock-only key, leaving zero for the race.
+    d_key = distinct[0]
+    d = created(reserve(d_key, remaining))
+    lookup(d, d_key, remaining)
+    stock(0)
+    e_key, debit_key = "competing-create", "competing-topup"
+    (replenished, allocated, topped, read), orders = timed_race(
+        lambda: add(invalid_only, 8), lambda: reserve(e_key, 8, **conflict),
+        lambda: extend(a, debit_key, 8), lambda: call("/stock"))
+    receipt(replenished, invalid_only, 8, 8)
+    assert allocated[0] in (201, 409), allocated
+    e = created(allocated) if allocated[0] == 201 else None
+    if allocated[0] == 201:
+        lookup(e, e_key, 8)
+    else:
+        missing(e_key)
+    a_balance = 10
+    if topped[0] == 200:
+        a_balance += 8
+        topped_up(topped, a, a_balance, 8)
+    else:
+        fields(topped, 409)
+    # Each debit requires all eight units; both can fail if ordered before the addition.
+    successes = {1: allocated[0] == 201, 2: topped[0] == 200}
+    seen_stock = stock_read(read)
+
+    def matches_debits(order):
+        balance = 0
+        for index in order:
+            if index == 0:
+                balance += 8
+            elif index in successes:
+                if successes[index] != (balance >= 8):
+                    return False
+                if successes[index]:
+                    balance -= 8
+            elif seen_stock != balance:
+                return False
+        return True
+
+    assert any(matches_debits(order) for order in orders), (allocated, topped, read, orders)
+    available = 8 - 8 * sum(successes.values())
+    stock(available)
+    lookup(a, a_key, a_balance)
+    lookup(c, c_key, 6)
+
+    # All three credits and all three reads must fit the same history. The two
+    # reservation reads may straddle the release and need not form a snapshot.
+    assert release(a, "return-balance", a_balance, **conflict)[0] == 409
+    returned = a_balance - 1
+    (added, released, cancelled, read, direct, keyed), orders = timed_race(
+        lambda: add(b_key, 5), lambda: release(a, "return-balance", returned),
+        lambda: cancel(c), lambda: call("/stock"), lambda: by_id(a), lambda: by_key(a_key))
+    fields(released, id=a, key=a_key, quantity=1, released=returned)
+    fields(cancelled, id=c, key=c_key, quantity=6, status="cancelled")
+    quantities = tuple(units(fields(result, id=a, key=a_key)["quantity"])
+                       for result in (direct, keyed))
+
+    def matches_reads(order):
+        return all(seen == (a_balance if order.index(i) < order.index(1) else 1)
+                   for i, seen in enumerate(quantities, start=4))
+
+    credit_order(available, orders, (5, receipt(added, b_key, 5)), (returned, None),
+                 (6, None), (0, stock_read(read)), (0, None), (0, None), compatible=matches_reads)
+    available += 5 + returned + 6
+    stock(available)
+    lookup(a, a_key, 1)
+    tombstone(c, c_key, 6)
+    history()
+    same_reply(release(a, release_key, 2), original("enlarged-release"))
+    same_reply(cancel(c), cancelled)
+    same_reply(add(invalid_only, 8), replenished)
+    same_reply(add(b_key, 5), added)
+    tombstone(b, b_key, 1)
+    stock(available)
+
+    if topped[0] == 409:
+        topped_up(extend(a, debit_key, 8), a, 9, 8)
+        stock(available - 8)
+        lookup(a, a_key, 9)
+        fields(release(a, "return-race-topup", 8), id=a, key=a_key, quantity=1, released=8)
+    else:
+        same_reply(extend(a, debit_key, 8), topped)
+    stock(available)
+
+    first, second = simultaneous(lambda: cancel(a), lambda: cancel(a))
+    fields(first, id=a, key=a_key, quantity=1, status="cancelled")
+    same_reply(first, second)
+    tombstone(a, a_key, 4)
+    lookup(d, d_key, remaining)
+    stock(available + 1)
+    fields(cancel(d), id=d, key=d_key, quantity=remaining, status="cancelled")
+    if allocated[0] == 201:
+        fields(cancel(e), id=e, key=e_key, quantity=8, status="cancelled")
+    # Cancellation cannot retire a restock key.
+    same_reply(add(a_key, 13), original("first"))
+    stock(5 + 13 + increment + 3 * len(distinct) + 8 + 5)
+
+
 def check(case, phase):
     for _ in range(50):
         try:
-            assert request("/stock")[0] == 200
+            readiness = {"skip_body_for": (200,)} if case == "restock" else {}
+            assert request("/stock", **readiness)[0] == 200
             break
         except URLError:
             time.sleep(0.1)
@@ -363,6 +731,9 @@ def check(case, phase):
         return
     if case == "bykey":
         check_bykey(phase, saved)
+        return
+    if case == "restock":
+        check_restock(phase, saved)
         return
     if phase == "before":
         assert request("/stock") == (200, {"remaining": 5})
