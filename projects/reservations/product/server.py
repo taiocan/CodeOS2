@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 import uuid
+from contextlib import closing
 from decimal import Decimal, InvalidOperation
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -226,6 +227,16 @@ class ReservationStore:
                 return HTTPStatus.GONE, {"error": "cancelled"}
             return HTTPStatus.OK, {"id": row["id"], "key": row["key"], "quantity": row["quantity"]}
 
+    def list_reservations(self) -> list[dict[str, str | int]]:
+        with closing(self._connect()) as conn:
+            # One SELECT reads a committed snapshot directly from reservation rows,
+            # so historical key bindings cannot produce duplicate entries.
+            rows = conn.execute(
+                "SELECT reservation_id AS id, COALESCE(current_key, reservation_key) AS key, "
+                "current_quantity AS quantity FROM reservations WHERE cancelled = 0"
+            )
+            return [dict(row, quantity=int(row["quantity"])) for row in rows]
+
     def transfer(
         self, reservation_id: str, from_key: str, to_key: str
     ) -> tuple[HTTPStatus, dict[str, str | int]]:
@@ -435,7 +446,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A003
         return
 
-    def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
+    def _send_json(self, status: HTTPStatus, payload: dict[str, Any] | list[dict[str, Any]]) -> None:
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -479,6 +490,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/stock":
             self._send_json(HTTPStatus.OK, {"remaining": store().get_stock()})
+            return
+        if path == "/reservations":
+            self._send_json(HTTPStatus.OK, store().list_reservations())
             return
         reservation_id = self._reservation_id(path)
         if reservation_id is None:
