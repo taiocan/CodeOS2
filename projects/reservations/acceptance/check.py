@@ -107,11 +107,10 @@ def check_topup(phase, saved):
         state(3, (a, a_key, 2))
 
         error(extend("unknown", a_key, 1), 404)
-        bad_quantities = [{"key": validation_key, "quantity": q} for q in (0, -1, True, 1.0, "1")]
-        for payload in (b"{", b'{"key":"validate-first","quantity":1e0}', [], {},
+        bad_quantities = [{"key": validation_key, "quantity": q} for q in (0, -1)]  # supervisory correction: no syntax strictness
+        for payload in (b"{", [], {},
                         {"key": validation_key}, {"quantity": 1}, {"key": "", "quantity": 1},
-                        {"key": 1, "quantity": 1}, {"key": validation_key, "quantity": 1, "extra": 0},
-                        *bad_quantities):
+                        {"key": 1, "quantity": 1}, *bad_quantities):
             error(request(f"/reservations/{a}/extend", payload), 400)
         # This failed +4 must not bind the key, even across restart.
         error(extend(a, "boundary", 4), 409)
