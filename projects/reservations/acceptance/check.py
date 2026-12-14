@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-def request(path, data=None, method=None, *, skip_body_for=()):
+def request(path, data=None, method=None, *, skip_body_for=(), read_limit=4096):
     if data is not None and not isinstance(data, bytes):
         data = json.dumps(data).encode()
     query = Request("http://127.0.0.1:8080" + path,
@@ -21,7 +21,7 @@ def request(path, data=None, method=None, *, skip_body_for=()):
     with response:
         if response.status in skip_body_for:
             return response.status, None
-        return response.status, json.loads(response.read(4096))
+        return response.status, json.loads(response.read(read_limit))
 
 
 def reserve(key, quantity=1, *, skip_body_for=()):
@@ -217,6 +217,135 @@ def check_topup(phase, saved):
         state(0, (c, "contest", 4), (created[1]["id"], "competitor", 1))
 
 
+def check_bykey(phase, saved):
+    # This key fits in creation JSON but would exceed the current request-line
+    # limit as a percent-encoded path. Responses can echo the entire key.
+    a_key = "Mix +?%2F#é" + "/" * 22_000
+    gone = (410, {"error": "cancelled"})
+    conflict = {"skip_body_for": (409,)}
+
+    def call(path, data=None, **options):
+        return request(path, data, read_limit=None, **options)
+
+    def by_key(key):
+        return call("/reservations/by-key", {"key": key})
+
+    def by_id(identifier):
+        return call(f"/reservations/{identifier}")
+
+    def ok(identifier, key, quantity, **extra):
+        return 200, {"id": identifier, "key": key, "quantity": quantity, **extra}
+
+    def lookup(identifier, key, expected):
+        found = by_key(key), by_id(identifier)
+        assert found == (expected, expected), (identifier, found, expected)
+
+    def stock(remaining):
+        assert request("/stock") == (200, {"remaining": remaining})
+
+    def create(key, quantity):
+        status, body = call("/reservations", {"key": key, "quantity": quantity})
+        assert status == 201, (status, body)
+        return body["id"]
+
+    def creation_replay():
+        status, body = call("/reservations", {"key": a_key, "quantity": 3})
+        assert status == 200 and body["id"] == a, (status, body)
+
+    def release_a(key, quantity):
+        return call(f"/reservations/{a}/release", {"key": key, "quantity": quantity})
+
+    def extend_a():
+        return call(f"/reservations/{a}/extend", {"key": b_key, "quantity": 2})
+
+    unknown_id = "bykey-missing"
+    if phase == "before":
+        missing = by_id(unknown_id)
+        assert missing[0] == 404 and by_key(a_key) == missing
+        stock(5)
+        a = create(a_key, 3)
+        lookup(a, a_key, ok(a, a_key, 3))
+        assert by_key(a_key.lower()) == missing
+    else:
+        a, b = json.loads(saved.read_text())
+
+    # Exercise an id/key collision when possible, without constraining ids.
+    b_key = "operation-key"
+    if isinstance(a, str) and a and a != a_key:
+        try:
+            a.encode("utf-8")
+        except UnicodeEncodeError:
+            pass
+        else:
+            b_key = a
+    failed_key = "not-created" if b_key != "not-created" else "never-created"
+    released = ok(a, a_key, 2, released=1)
+    topped = ok(a, a_key, 4, added=2)
+    live = ok(a, a_key, 1)
+
+    if phase == "before":
+        assert by_key(b_key) == missing  # No creation with this text yet, even if it is an id.
+        assert release_a(b_key, 1) == released
+        lookup(a, a_key, ok(a, a_key, 2))
+        assert by_key(b_key) == missing
+        assert extend_a() == topped
+        lookup(a, a_key, ok(a, a_key, 4))
+        assert by_key(b_key) == missing
+
+        b = create(b_key, 1)
+        lookup(b, b_key, ok(b, b_key, 1))
+        lookup(a, a_key, ok(a, a_key, 4))
+        stock(0)
+        creation_replay()
+        assert reserve(failed_key, 1, **conflict)[0] == 409
+        assert by_key(failed_key) == missing
+
+        assert release_a(a_key, 3) == ok(a, a_key, 1, released=3)
+        lookup(a, a_key, live)
+        assert release_a(b_key, 1) == released
+        assert extend_a() == topped
+        lookup(a, a_key, live)
+        stock(3)
+        # The changed quantity fits, so insufficient stock cannot mask a bug.
+        assert reserve(a_key, 1, **conflict)[0] == 409
+
+        cancelled, read = simultaneous(lambda: call(f"/reservations/{b}", method="DELETE"),
+                                       lambda: by_key(b_key))
+        assert cancelled == ok(b, b_key, 1, status="cancelled")
+        assert read in (ok(b, b_key, 1), gone), read
+        lookup(b, b_key, gone)
+        lookup(a, a_key, live)
+        stock(4)
+        saved.write_text(json.dumps([a, b]))
+        return
+
+    # Inspect persisted state before any replay or DELETE could repair it.
+    lookup(a, a_key, live)
+    lookup(b, b_key, gone)
+    while unknown_id in (a, b):
+        unknown_id += "-"
+    missing = by_id(unknown_id)
+    assert missing[0] == 404 and by_key(failed_key) == missing
+    stock(4)
+
+    creation_replay()
+    assert reserve(b_key, 1, **conflict)[0] == 409
+    assert release_a(b_key, 1) == released
+    assert extend_a() == topped
+    lookup(a, a_key, live)
+    lookup(b, b_key, gone)
+    stock(4)
+
+    cancelled = ok(a, a_key, 1, status="cancelled")
+    assert call(f"/reservations/{a}", method="DELETE") == cancelled
+    lookup(a, a_key, gone)
+    stock(5)
+    assert call(f"/reservations/{a}", method="DELETE") == cancelled
+    assert reserve(a_key, 3, **conflict)[0] == 409
+    lookup(a, a_key, gone)
+    stock(5)
+
+
 def check(case, phase):
     for _ in range(50):
         try:
@@ -231,6 +360,9 @@ def check(case, phase):
     saved = Path("/observations/reservation.json")
     if case == "topup":
         check_topup(phase, saved)
+        return
+    if case == "bykey":
+        check_bykey(phase, saved)
         return
     if phase == "before":
         assert request("/stock") == (200, {"remaining": 5})
