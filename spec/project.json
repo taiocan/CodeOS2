@@ -565,6 +565,60 @@
           "depends_on": [
             "CO2-007-T2"
           ]
+        },
+        {
+          "id": "CO2-007-T6",
+          "title": "List active reservations (Minimum Sufficient Engineering trial)",
+          "outcome": "Clients can list the active reservations, consistent with lookup by id and by key and with every existing lifecycle operation.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "The delivered product passes all approved and staged checks in protected and independent verification.",
+            "Contracts and checks are frozen by a signed maintenance step before implementation.",
+            "Owner working time, supervisory active effort, processing latency, autonomous execution, elapsed delivery and model expenditure are reported separately, with excessive and insufficient engineering assessed by delivery outcomes."
+          ],
+          "constraints": "Three-agent engineering (C1, P, C2, I) with existing mechanisms; agents resolve inconsequential decisions; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 60 minutes supervisory engineering. Operating model, engineering instructions and infrastructure unchanged from T5.",
+          "depends_on": [
+            "CO2-007-T2"
+          ]
+        },
+        {
+          "id": "CO2-007-T7",
+          "title": "Stock withdrawal (Minimum Sufficient Engineering trial)",
+          "outcome": "An operator can withdraw unreserved stock from the shared pool safely under retries and concurrency, never below zero; existing reservation guarantees hold, and withdrawals persist across restarts.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "The delivered product passes all approved and staged checks in protected and independent verification.",
+            "Contracts and checks are frozen by a signed maintenance step before implementation.",
+            "Owner working time, supervisory active effort, processing latency, autonomous execution, elapsed delivery and model expenditure are reported separately, with excessive and insufficient engineering assessed by delivery outcomes."
+          ],
+          "constraints": "Three-agent engineering (C1, P, C2, I) with existing mechanisms; agents resolve inconsequential decisions; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 60 minutes supervisory engineering. Operating model, engineering instructions and infrastructure unchanged from T5.",
+          "depends_on": [
+            "CO2-007-T2"
+          ]
+        },
+        {
+          "id": "CO2-007-T8",
+          "title": "Reservation operation history (Minimum Sufficient Engineering trial)",
+          "outcome": "Clients can read a reservation's history of operations, consistent with every existing operation and persisted across restarts.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "The delivered product passes all approved and staged checks in protected and independent verification.",
+            "Contracts and checks are frozen by a signed maintenance step before implementation.",
+            "Owner working time, supervisory active effort, processing latency, autonomous execution, elapsed delivery and model expenditure are reported separately, with excessive and insufficient engineering assessed by delivery outcomes."
+          ],
+          "constraints": "Three-agent engineering (C1, P, C2, I) with existing mechanisms; agents resolve inconsequential decisions; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 60 minutes supervisory engineering. Operating model, engineering instructions and infrastructure unchanged from T5.",
+          "depends_on": [
+            "CO2-007-T2"
+          ]
         }
       ],
       "constraints": "Partial demonstration recorded on 2026-12-14 through existing mechanisms, without claiming EDC satisfaction: increments delivered in round 0 by FreeHand: partial cancellation (single agent, CO2-007-T1) and reservation top-up (three separate sessions for preparation, independent challenge and implementation, CO2-007-T2). Priority upgrade; three further representative trials directed."
