@@ -145,6 +145,23 @@ def _init_db(path: Path) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS reservation_history (
+                sequence INTEGER PRIMARY KEY,
+                reservation_id TEXT NOT NULL REFERENCES reservations (reservation_id),
+                operation TEXT NOT NULL CHECK (
+                    operation IN ('create', 'release', 'extend', 'transfer', 'cancel')
+                ),
+                key TEXT NOT NULL,
+                quantity INTEGER NOT NULL CHECK (quantity > 0)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS history_by_reservation "
+            "ON reservation_history (reservation_id, sequence)"
+        )
         for table in ("releases", "extensions"):
             history_columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if "response_key" not in history_columns:
@@ -274,6 +291,37 @@ class ReservationStore:
             )
             return [dict(row, quantity=int(row["quantity"])) for row in rows]
 
+    def get_history(
+        self, reservation_id: str
+    ) -> tuple[HTTPStatus, list[dict[str, str | int]] | dict[str, str]]:
+        with closing(self._connect()) as conn:
+            # One snapshot distinguishes an unknown id from a legacy reservation
+            # with no events. Cancelled rows are intentionally included.
+            rows = conn.execute(
+                "SELECT h.operation, h.key, h.quantity FROM reservations AS r "
+                "LEFT JOIN reservation_history AS h ON h.reservation_id = r.reservation_id "
+                "WHERE r.reservation_id = ? ORDER BY h.sequence",
+                (reservation_id,),
+            )
+            first = rows.fetchone()
+            if first is None:
+                return HTTPStatus.NOT_FOUND, {"error": "not found"}
+            if first["operation"] is None:
+                return HTTPStatus.OK, []
+            entries = [dict(first, quantity=int(first["quantity"]))]
+            entries.extend(dict(row, quantity=int(row["quantity"])) for row in rows)
+            return HTTPStatus.OK, entries
+
+    @staticmethod
+    def _record_history(
+        conn: sqlite3.Connection, reservation_id: str, operation: str, key: str, quantity: int
+    ) -> None:
+        # Use the mutation's write transaction so the effect and event commit together.
+        conn.execute(
+            "INSERT INTO reservation_history (reservation_id, operation, key, quantity) VALUES (?, ?, ?, ?)",
+            (reservation_id, operation, key, _stored_units(quantity)),
+        )
+
     def transfer(
         self, reservation_id: str, from_key: str, to_key: str
     ) -> tuple[HTTPStatus, dict[str, str | int]]:
@@ -308,6 +356,7 @@ class ReservationStore:
                     "UPDATE reservations SET current_key = ? WHERE reservation_id = ?",
                     (to_key, reservation_id),
                 )
+                self._record_history(conn, reservation_id, "transfer", to_key, quantity)
             return HTTPStatus.OK, {"id": reservation_id, "key": to_key, "quantity": quantity}
 
     def cancel(self, reservation_id: str) -> tuple[HTTPStatus, dict[str, str | int]]:
@@ -323,6 +372,7 @@ class ReservationStore:
                     (reservation_id,),
                 )
                 self._set_stock(conn, self._stock(conn) + row["quantity"])
+                self._record_history(conn, reservation_id, "cancel", row["key"], row["quantity"])
             return HTTPStatus.OK, {
                 "id": row["id"],
                 "key": row["key"],
@@ -367,6 +417,7 @@ class ReservationStore:
                     "VALUES (?, ?, ?, ?, ?)",
                     (reservation_id, key, _stored_units(quantity), _stored_units(remaining), response_key),
                 )
+                self._record_history(conn, reservation_id, "release", response_key, remaining)
 
             return HTTPStatus.OK, {
                 "id": row["id"],
@@ -417,6 +468,7 @@ class ReservationStore:
                     "VALUES (?, ?, ?, ?, ?)",
                     (reservation_id, stored_key, _stored_units(added), _stored_units(resulting_quantity), response_key),
                 )
+                self._record_history(conn, reservation_id, "extend", response_key, resulting_quantity)
 
             return HTTPStatus.OK, {
                 "id": row["id"],
@@ -461,6 +513,7 @@ class ReservationStore:
                 "INSERT INTO creation_bindings (key, reservation_id) VALUES (?, ?)",
                 (key, reservation_id),
             )
+            self._record_history(conn, reservation_id, "create", key, quantity)
             conn.execute("COMMIT")
             return HTTPStatus.CREATED, reservation_id
 
@@ -531,6 +584,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/reservations":
             self._send_json(HTTPStatus.OK, store().list_reservations())
             return
+        if path.endswith("/history"):
+            history_id = self._reservation_id(path.removesuffix("/history"))
+            if history_id is not None:
+                self._send_json(*store().get_history(history_id))
+                return
         reservation_id = self._reservation_id(path)
         if reservation_id is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
