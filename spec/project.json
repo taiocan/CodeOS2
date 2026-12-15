@@ -851,6 +851,23 @@
           "depends_on": [
             "CO2-006-B"
           ]
+        },
+        {
+          "id": "CO2-015-B",
+          "title": "Omit redundant framework suites for maintenance-scope objectives",
+          "outcome": "Preparation and challenge objectives whose complete changes lie within the protected maintenance boundary run no framework suites, which are recorded as not applicable; every other candidate keeps full verification.",
+          "scope": [
+            "codeos2/objective/verify.py offline verification; the maintenance boundary in codeos2/accept.py is reused, not redefined; tests added only"
+          ],
+          "acceptance_conditions": [
+            "A candidate whose complete changes lie within the maintenance boundary runs its structural checks and no framework suites, and records them as not applicable without passing evidence.",
+            "Changed, mixed or uncertain inputs (codeos2/, tests/, any other path, several projects) keep full verification; unauthorized changes remain rejected by admission; all protected checks pass unchanged.",
+            "A representative preparation or challenge session shows the reduction in full shell execution time."
+          ],
+          "constraints": "Owner-approved 2026-12-15 as a subtractive correction. No caching, dependency analysis, additional lifecycle or unrelated corrections. Independent challenge assesses any weakening of Trust guarantees. $3 model expenditure, 2,400 s active execution, 90 minutes supervisory effort, one conditional preparation correction, rounds 0, no renewal or extensions.",
+          "depends_on": [
+            "CO2-015-A"
+          ]
         }
       ]
     },
