@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation
 from email.message import Message
 from html.parser import HTMLParser
-from http.cookiejar import CookieJar
+from http.cookiejar import CookieJar, MozillaCookieJar
 from itertools import permutations
 import json
 from pathlib import Path
@@ -2473,6 +2473,364 @@ def check_web(phase, saved):
     committed(c, c_events)
 
 
+def check_manage(phase, saved):
+    web = BookingHTTP()
+    cookies = MozillaCookieJar(str(saved.with_suffix(".cookies")))
+    if phase == "after":
+        cookies.load(ignore_discard=True)
+    web.browser = build_opener(web.NoRedirect(), HTTPCookieProcessor(cookies))
+    original = ' booking + & <a> " café %2B '
+    moved, final, other = original.swapcase(), "later key via JSON", "other booking"
+    booking_roles = ("release", "extend", "transfer")
+    stock_roles = ("restock", "withdraw")
+    aliases, events = [original], [("create", original, 4)]
+    stock, balance, key, cancelled = 0, 4, original, False
+    replays = {}
+
+    def api(path, payload=None, status=200, *, skip_body=False):
+        actual, body = request(path, payload, read_limit=None,
+                               skip_body_for=(status,) if skip_body else ())
+        assert actual == status, (path, actual, status, body)
+        return body
+
+    def route(identifier):
+        return "/reservations/" + quote(str(identifier), safe="")
+
+    def project(obj, *fields):
+        return tuple(obj[field] for field in fields)
+
+    def lookup(alias, status=200):
+        return api("/reservations/by-key", {"key": alias}, status)
+
+    def endpoint(role):
+        return ("/stock" if role in stock_roles else route(a)) + "/" + role
+
+    def history(root):
+        return [tuple(web_fact(event, role) for role in ("operation", "key", "quantity"))
+                for event in root.marked("event")]
+
+    def checkpoint():
+        assert web.json_get("/stock", 200)["remaining"] == stock, stock
+        status = 410 if cancelled else 200
+        record = web.json_get(route(a), status)
+        assert (record["error"] == "cancelled" if cancelled else
+                project(record, "id", "key", "quantity") == (a, key, balance)), record
+        assert all(lookup(alias, status) == record for alias in aliases), aliases
+        assert project(lookup(other), "id", "key", "quantity") == (b, other, 1)
+        expected = [(b, other, 1)] + ([] if cancelled else [(a, key, balance)])
+        listed = [project(row, "id", "key", "quantity") for row in web.json_get("/reservations", 200)]
+        assert len(listed) == len(expected) and all(row in listed for row in expected), listed
+        for identifier, wanted in ((a, events), (b, [("create", other, 1)])):
+            actual = [project(row, "operation", "key", "quantity")
+                      for row in web.json_get(route(identifier) + "/history", 200)]
+            assert actual == wanted, (identifier, actual, wanted)
+
+    def facts(doc):
+        root = web_one(doc[2].marked("details"), "details")
+        timeline = web_one(doc[2].marked("history"), "history")
+        return tuple(web_fact(root, role, exclude=timeline) for role in ("id", "key", "quantity", "status"))
+
+    def current():
+        return str(a), key, balance, "cancelled" if cancelled else "active"
+
+    def detail(doc):
+        assert facts(doc) == current(), (doc[0], current())
+        assert bool(doc[2].marked("cancel")) == (not cancelled), doc[0]
+        if cancelled:
+            assert not any(doc[2].marked(role) for role in booking_roles), doc[0]
+        _, timeline = web.region(doc, "history")
+        assert history(timeline) == events, (doc[0], events)
+
+    def home_links(doc):
+        assert web_fact(doc[2], "available") == stock, (doc[0], stock)
+        doc, listing = web.region(doc, "list")
+        rows = [(web_fact(row, "key"), web_fact(row, "quantity"),
+                 web.link(doc, web_one(row.marked("open"), "open"))) for row in listing.marked("row")]
+        assert sorted((name, qty) for name, qty, _ in rows) == sorted(
+            [(other, 1)] + ([] if cancelled else [(key, balance)])), rows
+        return {name: url for name, _, url in rows}
+
+    def operator(home):
+        doc = web.get(web.link(home, web_one(home[2].marked("operator"), "operator")))
+        assert web_fact(doc[2], "available") == stock, (doc[:2], stock)
+        return doc
+
+    def browse():
+        home = web.get(web.origin)
+        links = home_links(home)
+        operator(home)
+        detail(web.get(bookmark))  # Identity oracle, not navigation from a POST result.
+        if not cancelled:
+            detail(web.get(links[key]))
+        checkpoint()
+
+    def offered(start, goal, links):
+        # Walk only the hooks relevant to this journey. The initial response
+        # might be a POST at a URL that also serves a useful GET.
+        seen, pending = set(), [start]
+        for target in pending:
+            doc = web.get(target) if isinstance(target, str) else target
+            if (found := goal(doc)) is not None:
+                return found
+            for marker in links:
+                for node in doc[2].marked(marker):
+                    if node.tag != "a":
+                        continue
+                    row = next((p for p in node.ancestors() if p.attrs.get("data-booking") == "row"), None)
+                    if row is not None and web_fact(row, "key") != key:
+                        continue
+                    url = web.link(doc, node)
+                    if url not in seen:
+                        seen.add(url)
+                        pending.append(url)
+        raise AssertionError((start[0], "no offered route", links))
+
+    returns = ("open", "home", "list")
+    booking_links = (*returns, *booking_roles)
+    operator_links = ("operator", *returns, *stock_roles)
+
+    def form_on(doc, *roles):
+        return next(((doc, node) for role in roles for node in doc[2].marked(role) if node.tag == "form"), None)
+
+    def action(doc, role):
+        return offered(doc, lambda d: form_on(d, role), operator_links if role in stock_roles else booking_links)
+
+    def draft(role):
+        page = operator(web.get(web.origin)) if role in stock_roles else web.get(bookmark)
+        return action(page, role)
+
+    def submission(rendered, role, value, *, invalid=False, probe=original):
+        doc, form = rendered
+
+        def controls(marker):
+            return [node for node in doc[2].nodes()
+                    if node.tag in {"input", "select", "textarea"}
+                    and node.attrs.get("data-booking") == marker
+                    and ((form.attrs.get("id") and node.attrs["form"] == form.attrs["id"])
+                         if "form" in node.attrs else form in node.ancestors())]
+
+        def editable(node):
+            return not node.hidden() and not ({"disabled", "readonly"} & node.attrs.keys())
+
+        if role == "transfer":
+            values = {"to-key": value}
+            if any(editable(node) for node in controls("from-key")):
+                values["from-key"] = key
+            return web.form(doc, form, values, invalid=invalid), {"from_key": key, "to_key": value}
+        values = {"quantity": str(value)}
+        logical = form.attrs.get("data-booking-key")
+        field = None if logical is not None else web_one(controls("key"), "request key")
+        if field is not None and editable(field):
+            values["key"] = probe
+        native = web.form(doc, form, values, invalid=invalid)
+        if field is not None:
+            logical, = [item for name, item in native[1] if name == field.attrs["name"]]
+        assert logical, (doc[0], role, "empty request key")
+        return native, {"key": logical, "quantity": value}
+
+    def message(doc, marker):
+        return any(item.text().strip() for item in doc[2].marked(marker))
+
+    def current_detail(doc):
+        if doc[2].marked("details") and doc[2].marked("history") and facts(doc) == current():
+            return doc
+        return None
+
+    def current_stock(doc):
+        return bool(doc[2].marked("available")) and web_fact(doc[2], "available") == stock
+
+    def stock_page(doc):
+        return doc if current_stock(doc) and any(doc[2].marked(op) for op in stock_roles) else None
+
+    def cancellation_route(doc):
+        return current_detail(doc) or (doc if doc[2].marked("list") else None)
+
+    def finish(post, role, *, refused=False, correct=False):
+        checkpoint()  # Committed (or refused) before any navigation.
+        result = web.result(post)
+        retry = None
+        if refused:
+            assert message(result, "error"), (role, result[:2])
+            if correct:
+                retry = action(result, role)
+            elif cancelled:
+                assert not any(result[2].marked(op) for op in booking_roles), result[0]
+                onward = offered(result, cancellation_route, returns)
+                if current_detail(onward):
+                    detail(onward)
+            elif role in stock_roles:
+                offered(result, lambda d: form_on(d, *stock_roles), operator_links)
+            else:
+                offered(result, lambda d: current_detail(d) or form_on(d, role, *stock_roles),
+                        ("operator", *booking_links, *stock_roles))
+        else:
+            assert not message(result, "error"), (role, result[:2])
+            if role in stock_roles:
+                # An updated operator view can display the outcome inline.
+                assert current_stock(result) or message(result, "notice"), (role, result[:2])
+                offered(result, stock_page, operator_links)
+            elif role == "cancel" and message(result, "notice"):
+                onward = offered(result, cancellation_route, returns)
+                if current_detail(onward):
+                    detail(onward)
+            else:
+                detail(offered(result, current_detail, booking_links))
+        if post[1] in (301, 302, 303):
+            web.get(web.local(post[0], post[2]["Location"]))  # Refresh the GET, not the POST.
+        checkpoint()
+        return retry
+
+    def send(native):
+        checkpoint()  # Navigating to a form must not have written anything.
+        return web.exchange(*native)
+
+    def refuse(rendered, role, value, *, correct=False, **options):
+        native, _ = submission(rendered, role, value, invalid=True, **options)
+        return finish(send(native), role, refused=True, correct=correct)
+
+    def applied(post, role, native, payload, *, remember=True):
+        nonlocal stock, balance, key
+        qty = payload.get("quantity")
+        if role in stock_roles:
+            stock += qty if role == "restock" else -qty
+            expected = {"key": payload["key"], "remaining": stock,
+                        "added" if role == "restock" else "withdrawn": qty}
+        else:
+            if role == "transfer":
+                key = payload["to_key"]
+                aliases.append(key)
+            else:
+                delta = qty if role == "extend" else -qty
+                stock -= delta
+                balance += delta
+            events.append((role, key, balance))
+            expected = dict(id=a, key=key, quantity=balance)
+            if role != "transfer":
+                expected["added" if role == "extend" else "released"] = qty
+        checkpoint()
+        receipt = api(endpoint(role), payload)
+        assert all(receipt[name] == value for name, value in expected.items()), (role, receipt, expected)
+        if role == "extend":
+            assert receipt == expected, receipt  # Top-up already promises an exact object.
+        finish(post, role)
+        if remember:
+            replays[role] = (native, payload, receipt)
+
+    def apply(rendered, role, value, **options):
+        native, payload = submission(rendered, role, value, **options)
+        applied(send(native), role, native, payload)
+
+    def replay(role, record):
+        native, payload, receipt = record
+        finish(send(native), role)
+        assert api(endpoint(role), payload) == receipt, (role, receipt)
+        checkpoint()
+
+    if phase == "before":
+        assert web.json_get("/stock", 200)["remaining"] == 5
+        a = api("/reservations", {"key": original, "quantity": 4}, 201)["id"]
+        b = api("/reservations", {"key": other, "quantity": 1}, 201)["id"]
+        bookmark = home_links(web.get(web.origin))[original]
+        browse()
+
+        apply(refuse(draft("release"), "release", 4, correct=True), "release", 2)
+        shortage, payload = submission(draft("extend"), "extend", 4, invalid=True)
+        finish(send(shortage), "extend", refused=True)
+        apply(refuse(draft("restock"), "restock", "1.5", correct=True), "restock", 5)
+        applied(send(shortage), "extend", shortage, payload)  # Same form and amount, now funded.
+        apply(refuse(draft("withdraw"), "withdraw", 4, correct=True), "withdraw", 3)  # Equality.
+
+        rendered = refuse(draft("transfer"), "transfer", other, correct=True)
+        native, payload = submission(rendered, "transfer", moved)
+        checkpoint()
+        post, read = simultaneous(lambda: web.exchange(*native), lambda: web.get(bookmark))
+        timeline = web_one(read[2].marked("history"), "history")
+        inline = timeline.tag != "a"
+        observed = facts(read), history(timeline) if inline else None
+        allowed = []
+        if read[3][0] <= post[4][1]:
+            allowed.append((current(), events[:] if inline else None))
+        if read[3][1] >= post[4][0]:
+            allowed.append(((str(a), moved, balance, "active"),
+                            events + [("transfer", moved, balance)] if inline else None))
+        assert observed in allowed, (observed, allowed)
+        applied(post, "transfer", native, payload)
+
+        rendered = refuse(draft("transfer"), "transfer", original, correct=True)  # Still-bound alias.
+        native, payload = submission(rendered, "transfer", final)
+        stale_key = "stale destination"
+        stale, _ = submission(rendered, "transfer", stale_key)
+        checkpoint()
+        assert project(api(endpoint("transfer"), payload), "id", "key", "quantity") == (a, final, balance)
+        key = final
+        aliases.append(key)
+        events.append(("transfer", key, balance))
+        finish(send(native), "transfer")  # API-first replay, but a changed destination must not replay.
+        finish(send(stale), "transfer", refused=True)
+        lookup(stale_key, 404)
+        browse()
+        for alias in aliases:
+            assert api("/reservations", {"key": alias, "quantity": 4})["id"] == a
+            api("/reservations", {"key": alias, "quantity": balance}, 409, skip_body=True)
+        checkpoint()
+        saved.write_text(json.dumps([a, b, bookmark, replays]))
+        cookies.save(ignore_discard=True)
+        return
+
+    a, b, bookmark, stored = json.loads(saved.read_text())
+    replays = {role: ((url, [tuple(pair) for pair in fields], encoding), payload, receipt)
+               for role, ((url, fields, encoding), payload, receipt) in stored.items()}
+    events += [("release", original, 2), ("extend", original, 6),
+               ("transfer", moved, 6), ("transfer", final, 6)]
+    aliases.extend((moved, final))
+    key, balance = final, 6
+    browse()  # Read committed state before any retry can reconstruct it.
+    for role, record in replays.items():
+        replay(role, record)
+
+    rendered = draft("restock")
+    native, payload = submission(rendered, "restock", 2, probe="API-first restock")
+    conflict, changed = submission(rendered, "restock", 1, probe="API-first restock")
+    assert changed["key"] == payload["key"]
+    checkpoint()
+    api(endpoint("restock"), payload)
+    stock = 2
+    finish(send(native), "restock")
+    finish(send(conflict), "restock", refused=True)  # Not generic success for this key.
+
+    withdraw, payload = submission(draft("withdraw"), "withdraw", 2, probe="last units via form")
+    contender = {"key": "last units via JSON", "quantity": 2}
+    checkpoint()
+    post, (status, body) = simultaneous(lambda: web.exchange(*withdraw),
+                                        lambda: request(endpoint("extend"), contender))
+    if status == 200:
+        stock, balance = 0, balance + 2
+        events.append(("extend", key, balance))
+        assert body == dict(id=a, key=key, quantity=balance, added=2), body
+        finish(post, "withdraw", refused=True)  # Restocking can be the offered recovery.
+    else:
+        assert status == 409, (status, body)
+        applied(post, "withdraw", withdraw, payload, remember=False)
+    native, payload = submission(draft("release"), "release", 1, probe="new release after restart")
+    applied(send(native), "release", native, payload, remember=False)
+    replay("transfer", replays["transfer"])  # Current key and quantity both differ from the receipt.
+
+    fresh = {role: submission(draft(role), role, value, probe="unsubmitted before cancel")
+             for role, value in (("release", 1), ("extend", 1), ("transfer", "unused after cancel"))}
+    doc, form = web.region(web.get(bookmark), "cancel")
+    post = send(web.form(doc, form))
+    cancelled = True
+    stock += balance
+    events.append(("cancel", key, balance))
+    finish(post, "cancel")
+    for role in booking_roles:
+        for native, payload, *_ in (replays[role], fresh[role]):
+            finish(send(native), role, refused=True)
+            api(endpoint(role), payload, 410)
+    lookup("unused after cancel", 404)
+    browse()
+
+
 def check(case, phase):
     for _ in range(50):
         try:
@@ -2509,6 +2867,9 @@ def check(case, phase):
         return
     if case == "web":
         check_web(phase, saved)
+        return
+    if case == "manage":
+        check_manage(phase, saved)
         return
     if phase == "before":
         assert request("/stock") == (200, {"remaining": 5})
