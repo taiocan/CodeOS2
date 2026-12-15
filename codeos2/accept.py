@@ -36,6 +36,15 @@ def mandatory(contract, mode):
     return contract["checks"]
 
 
+def maintenance_scope(prefix):
+    return (f"{prefix}/acceptance/", f"{prefix}/contract.json")
+
+
+def within_scope(changed, scopes):
+    return bool(changed) and all(any(name.startswith(scope) if scope.endswith("/") else name == scope
+                                    for scope in scopes) for name in changed)
+
+
 def inspect(project, base, candidate, mode):
     sha(base)
     sha(candidate)
@@ -54,11 +63,11 @@ def inspect(project, base, candidate, mode):
         scopes = ("codeos2/", "tests/", "spec/", "scripts/", ".vscode/tasks.json",
                   ".github/workflows/accept.yml", "README.md", "charter.md", "DONE.md")
     elif mode == "maintenance":
-        scopes = (f"{prefix}/acceptance/", f"{prefix}/contract.json")
+        scopes = maintenance_scope(prefix)
     else:
         require(mode == "product", "Unknown acceptance mode")
         scopes = (f"{prefix}/product/",)
-    require(changed and all(any(name.startswith(scope) if scope.endswith("/") else name == scope for scope in scopes) for name in changed), "Candidate modifies paths outside authorized scope")
+    require(within_scope(changed, scopes), "Candidate modifies paths outside authorized scope")
     if mode in {"maintenance", "framework"}:
         require(contract["maintainer_signers"].strip(), "No approved maintainer signer is configured")
         with tempfile.TemporaryDirectory() as directory:

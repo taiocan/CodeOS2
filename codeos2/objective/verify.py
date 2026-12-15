@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 import time
 
 from .. import verification
-from ..accept import FRAMEWORK_RUNTIME, require, sha
+from ..accept import FRAMEWORK_RUNTIME, maintenance_scope, require, sha, within_scope
 from ..runner import stop_process
 from . import directory, helper_environment
 
@@ -28,6 +28,7 @@ def tree(objective, commit, *paths, timeout=30):
 def export(objective, commit, target, *paths, remaining):
     target.mkdir()
     size = 0
+    entries = {}
     command = ["git", "-C", str(objective.checkout), "--no-replace-objects", "cat-file"]
     for name, mode, oid in tree(objective, commit, *paths, timeout=min(30, remaining())):
         require(mode in ("100644", "100755"), f"Only ordinary files may be exported: {name}")
@@ -41,6 +42,8 @@ def export(objective, commit, target, *paths, remaining):
             subprocess.run([*command, "blob", oid], stdout=output, timeout=min(30, remaining()),
                            check=True, env=helper_environment())
         path.chmod(int(mode[-3:], 8))
+        entries[name] = (mode, oid)
+    return entries
 
 
 def admission(objective, candidate):
@@ -114,16 +117,42 @@ class Sandbox:
 PYTHON = ["python", "-B", "-m", "unittest", "discover", "-v", "-s"]
 
 
+def maintenance_project(old, new):
+    # Compare exported file paths, not rename pairs or the declared scope.
+    changed = {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
+    # A baseline contract identifies a project; nested projects make ownership uncertain.
+    projects = {p.parent for p in map(Path, old)
+                if p.name == "contract.json" and p.parent.is_relative_to("projects")}
+    for project in projects:
+        if within_scope(changed, maintenance_scope(project.as_posix())):
+            if any(other != project and (other.is_relative_to(project) or project.is_relative_to(other))
+                   for other in projects):
+                return None
+            return project
+
+
 def offline(objective, candidate, box, evidence, *, require_checks=False):
     box.remaining()
     baseline, proposed, checks = [box.root / name for name in ("baseline", "candidate", "checks")]
-    export(objective, objective.base, baseline, remaining=box.remaining)
-    export(objective, candidate, proposed, remaining=box.remaining)
+    old = export(objective, objective.base, baseline, remaining=box.remaining)
+    new = export(objective, candidate, proposed, remaining=box.remaining)
     checks.mkdir()
     for file in objective.inputs()[1:]:
         target = checks / file.relative_to(objective.checks)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(file, target)
+    has_checks = any(path.is_file() for pattern in ("test_*.py", "*.mjs") for path in checks.rglob(pattern))
+    project = maintenance_project(old, new) if has_checks else None
+    note = evidence / "framework-not-applicable.log"
+    note.unlink(missing_ok=True)
+    if project is not None:
+        # Local verification may reuse this evidence directory on a retry.
+        for label in ("candidate", "baseline"):
+            for log in evidence.glob(f"{label}-python-*.log"):
+                log.unlink(missing_ok=True)
+            (evidence / f"{label}-node.log").unlink(missing_ok=True)
+        note.write_text("Candidate and baseline Python and Node framework suites are not applicable: "
+                        f"all changed paths are within the protected maintenance boundary of {project.as_posix()!r}.\n")
     mounts = [(baseline, "/baseline"), (proposed, "/candidate")]
     failures = []
     suites = 0
@@ -144,6 +173,8 @@ def offline(objective, candidate, box, evidence, *, require_checks=False):
         ("baseline", baseline / "tests", "/baseline/tests", "/candidate"),
         ("objective", checks, "/checks", "/checks"),
     ):
+        if project is not None and label != "objective":
+            continue
         env = {"PYTHONPATH": "/candidate:/baseline/tests"}
         python_dirs = {p.parent for p in local.rglob("test_*.py")
                        if label == "objective" or "guest" not in p.relative_to(local).parts}
