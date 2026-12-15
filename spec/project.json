@@ -60,6 +60,36 @@
         "codeos2/dashboard.py",
         "codeos2/dashboard.mjs"
       ]
+    },
+    {
+      "id": "BOOK-GUI",
+      "statement": "Booking management web application: every capability is usable in a browser at a stable local URL (local access only), and every user journey works through standard HTML forms and links; scripts only enhance.",
+      "links": [
+        "projects/reservations/product/server.py",
+        "projects/reservations/contract.json"
+      ]
+    },
+    {
+      "id": "BOOK-COMPAT",
+      "statement": "The JSON API and every established reservation guarantee (idempotent retries, real-time-respecting serial order, persistence across restarts, history) are preserved, and the owner's application data survives upgrades; verification data stays separate from it.",
+      "links": [
+        "projects/reservations/contract.json",
+        "projects/reservations/acceptance/check.py"
+      ]
+    },
+    {
+      "id": "BOOK-QUALITY",
+      "statement": "A professional, intuitive and coherent presentation at desktop and mobile widths with labelled controls and no console errors; the owner accepts the overall presentation of each exact verified increment, not individual design decisions.",
+      "links": [
+        "charter.md"
+      ]
+    },
+    {
+      "id": "BOOK-SIMPLE",
+      "statement": "One integrated server on the Python standard library with no external dependencies and a single start command.",
+      "links": [
+        "projects/reservations/product/server.py"
+      ]
     }
   ],
   "objectives": [
@@ -619,6 +649,114 @@
           "depends_on": [
             "CO2-007-T2"
           ]
+        },
+        {
+          "id": "CO2-007-G1",
+          "title": "Working web application over existing functionality (booking web application)",
+          "outcome": "In the browser, users see availability, create a booking, list active bookings, open a booking with its details and history, and cancel it.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "Protected and independent verification pass every approved and staged case, including the new user journeys over HTTP forms.",
+            "The integrated application runs at the stable local URL with the owner's data preserved, and the journeys are demonstrated in a real browser with desktop and mobile screenshots and no console errors.",
+            "The owner accepts the overall presentation of the exact verified candidate."
+          ],
+          "constraints": "Three-agent engineering with Minimum Sufficient Engineering; one conditional preparation correction; rounds 0, no renewal. $4 model expenditure, 2,400 s active execution, 75 minutes supervisory engineering.",
+          "depends_on": [
+            "CO2-007-T8"
+          ]
+        },
+        {
+          "id": "CO2-007-G2",
+          "title": "Manage bookings and stock (booking web application)",
+          "outcome": "From a booking's page users release part of it, top it up and transfer it; an operator page restocks and withdraws stock.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "Protected and independent verification pass every approved and staged case, including the new user journeys over HTTP forms.",
+            "The integrated application runs at the stable local URL with the owner's data preserved, and the journeys are demonstrated in a real browser with desktop and mobile screenshots and no console errors.",
+            "The owner accepts the overall presentation of the exact verified candidate."
+          ],
+          "constraints": "Three-agent engineering with Minimum Sufficient Engineering; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 75 minutes supervisory engineering.",
+          "depends_on": [
+            "CO2-007-G1"
+          ]
+        },
+        {
+          "id": "CO2-007-G3",
+          "title": "Resource catalog (booking web application)",
+          "outcome": "Operators create and list bookable resources with their own capacity; the existing pool is the default resource with unchanged API endpoints.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "Protected and independent verification pass every approved and staged case, including the new user journeys over HTTP forms.",
+            "The integrated application runs at the stable local URL with the owner's data preserved, and the journeys are demonstrated in a real browser with desktop and mobile screenshots and no console errors.",
+            "The owner accepts the overall presentation of the exact verified candidate."
+          ],
+          "constraints": "Three-agent engineering with Minimum Sufficient Engineering; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 75 minutes supervisory engineering.",
+          "depends_on": [
+            "CO2-007-G2"
+          ]
+        },
+        {
+          "id": "CO2-007-G4",
+          "title": "Date-based booking (booking web application)",
+          "outcome": "Users book a resource for a date; availability is shown per resource and date.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "Protected and independent verification pass every approved and staged case, including the new user journeys over HTTP forms.",
+            "The integrated application runs at the stable local URL with the owner's data preserved, and the journeys are demonstrated in a real browser with desktop and mobile screenshots and no console errors.",
+            "The owner accepts the overall presentation of the exact verified candidate."
+          ],
+          "constraints": "Three-agent engineering with Minimum Sufficient Engineering; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 75 minutes supervisory engineering.",
+          "depends_on": [
+            "CO2-007-G3"
+          ]
+        },
+        {
+          "id": "CO2-007-G5",
+          "title": "Customers (booking web application)",
+          "outcome": "Bookings carry a customer name, and a customer's bookings can be viewed.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "Protected and independent verification pass every approved and staged case, including the new user journeys over HTTP forms.",
+            "The integrated application runs at the stable local URL with the owner's data preserved, and the journeys are demonstrated in a real browser with desktop and mobile screenshots and no console errors.",
+            "The owner accepts the overall presentation of the exact verified candidate."
+          ],
+          "constraints": "Three-agent engineering with Minimum Sufficient Engineering; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 75 minutes supervisory engineering.",
+          "depends_on": [
+            "CO2-007-G4"
+          ]
+        },
+        {
+          "id": "CO2-007-G6",
+          "title": "Operator overview (booking web application)",
+          "outcome": "Operators see utilization per resource and date and download a full data export.",
+          "scope": [
+            "Preparation and challenge: projects/reservations/acceptance/ and contract.json (maintenance acceptance)",
+            "Implementation: projects/reservations/product/ (product acceptance)"
+          ],
+          "acceptance_conditions": [
+            "Protected and independent verification pass every approved and staged case, including the new user journeys over HTTP forms.",
+            "The integrated application runs at the stable local URL with the owner's data preserved, and the journeys are demonstrated in a real browser with desktop and mobile screenshots and no console errors.",
+            "The owner accepts the overall presentation of the exact verified candidate."
+          ],
+          "constraints": "Three-agent engineering with Minimum Sufficient Engineering; one conditional preparation correction; rounds 0, no renewal. $3 model expenditure, 2,400 s active execution, 75 minutes supervisory engineering.",
+          "depends_on": [
+            "CO2-007-G5"
+          ]
         }
       ],
       "constraints": "Partial demonstration recorded on 2026-12-14 through existing mechanisms, without claiming EDC satisfaction: increments delivered in round 0 by FreeHand: partial cancellation (single agent, CO2-007-T1) and reservation top-up (three separate sessions for preparation, independent challenge and implementation, CO2-007-T2). Priority upgrade; three further representative trials directed."
@@ -864,7 +1002,7 @@
             "Changed, mixed or uncertain inputs (codeos2/, tests/, any other path, several projects) keep full verification; unauthorized changes remain rejected by admission; all protected checks pass unchanged.",
             "A representative preparation or challenge session shows the reduction in full shell execution time."
           ],
-          "constraints": "Owner-approved 2026-12-15 as a subtractive correction. No caching, dependency analysis, additional lifecycle or unrelated corrections. Independent challenge assesses any weakening of Trust guarantees. $3 model expenditure, 2,400 s active execution, 90 minutes supervisory effort, one conditional preparation correction, rounds 0, no renewal or extensions.",
+          "constraints": "Owner-approved 2026-12-15 as a subtractive correction. No caching, dependency analysis, additional lifecycle or unrelated corrections. Independent challenge assesses any weakening of Trust guarantees. $3 model expenditure, 2,400 s active execution, 90 minutes supervisory effort, one conditional preparation correction, rounds 0, no renewal or extensions. Closed on 2026-12-15 under owner direction with its acceptance conditions demonstrated (06ddfe6, correction 26b34a8; one representative session 455 s to 112 s); CO2-015-A's outstanding conditions are unchanged.",
           "depends_on": [
             "CO2-015-A"
           ]
