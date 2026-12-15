@@ -136,6 +136,15 @@ def _init_db(path: Path) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS withdrawals (
+                withdrawal_key BLOB NOT NULL PRIMARY KEY,
+                withdrawn INTEGER NOT NULL CHECK (withdrawn > 0),
+                remaining INTEGER NOT NULL CHECK (remaining >= 0)
+            )
+            """
+        )
         for table in ("releases", "extensions"):
             history_columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if "response_key" not in history_columns:
@@ -196,6 +205,34 @@ class ReservationStore:
                 )
 
             return HTTPStatus.OK, {"key": key, "added": added, "remaining": remaining}
+
+    def withdraw(self, key: str, quantity: Decimal) -> tuple[HTTPStatus, dict[str, str | int]]:
+        encoded_key = key.encode("utf-8", errors="surrogatepass")
+        with closing(self._connect()) as conn, conn:
+            # Serialize replay checks and commit the receipt with the stock debit.
+            conn.execute("BEGIN IMMEDIATE")
+            prior = conn.execute(
+                "SELECT withdrawn, remaining FROM withdrawals WHERE withdrawal_key = ?",
+                (encoded_key,),
+            ).fetchone()
+            if prior is not None:
+                withdrawn = int(prior["withdrawn"])
+                if withdrawn != quantity:
+                    return HTTPStatus.CONFLICT, {"error": "conflicting payload"}
+                remaining = int(prior["remaining"])
+            else:
+                stock = self._stock(conn)
+                if quantity > stock:
+                    return HTTPStatus.CONFLICT, {"error": "insufficient stock"}
+                withdrawn = int(quantity)
+                remaining = stock - withdrawn
+                self._set_stock(conn, remaining)
+                conn.execute(
+                    "INSERT INTO withdrawals (withdrawal_key, withdrawn, remaining) VALUES (?, ?, ?)",
+                    (encoded_key, _stored_units(withdrawn), _stored_units(remaining)),
+                )
+
+            return HTTPStatus.OK, {"key": key, "withdrawn": withdrawn, "remaining": remaining}
 
     @staticmethod
     def _lookup(
@@ -510,6 +547,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         restock = path == "/stock/restock"
+        withdraw = path == "/stock/withdraw"
         by_key = path == "/reservations/by-key"
         release_id = None
         if path.endswith("/release"):
@@ -520,11 +558,12 @@ class Handler(BaseHTTPRequestHandler):
         transfer_id = None
         if path.endswith("/transfer"):
             transfer_id = self._reservation_id(path.removesuffix("/transfer"))
-        if not (path == "/reservations" or restock or by_key or release_id or extend_id or transfer_id):
+        exact_numbers = restock or withdraw or extend_id is not None
+        if not (path == "/reservations" or exact_numbers or by_key or release_id or transfer_id):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
 
-        payload = self._read_json(exact_numbers=restock or extend_id is not None)
+        payload = self._read_json(exact_numbers=exact_numbers)
         if payload is None:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid json"})
             return
@@ -541,7 +580,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(key, str) or key == "":
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
             return
-        if not (restock or extend_id is not None) and not _creation_key(key):
+        if not exact_numbers and not _creation_key(key):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid key"})
             return
 
@@ -550,7 +589,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         quantity = payload.get("quantity")
-        if restock or extend_id is not None:
+        if exact_numbers:
             # Accept an integer value regardless of number notation, without float rounding.
             if (
                 not isinstance(quantity, Decimal)
@@ -561,6 +600,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if restock:
                 self._send_json(*store().restock(key, quantity))
+            elif withdraw:
+                self._send_json(*store().withdraw(key, quantity))
             elif extend_id is not None:
                 self._send_json(*store().extend(extend_id, key, quantity))
             return
