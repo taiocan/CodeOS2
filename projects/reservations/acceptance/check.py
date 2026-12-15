@@ -1568,6 +1568,316 @@ def check_withdrawal(phase, saved):
     state(remaining, *post_create)
 
 
+def check_history(phase, saved):
+    shared, middle = "history-shared", "history-middle"
+    current = " Move +?%2F#é" + "/" * 22_000 + " "  # Same long escaped key as check_transfer.
+    other, moved_other = "history-other", "history-other-moved"
+    distinct, pending_release, pending_extend = "history-distinct", "history-release", "history-extend"
+    conflict = {"skip_body_for": (409,)}  # No body guarantee for these creation/release/transfer conflicts.
+    receipts = {}
+
+    class Number:
+        # Leave ignored fields as tokens. Compare used numbers by value without rounding or
+        # limiting the exponent to Decimal's range (the exponent itself is just an integer).
+        def __init__(self, token):
+            self.token = token
+
+        def __repr__(self):
+            return f"Number({self.token!r})"
+
+        def value(self):
+            mantissa, _, exponent = self.token.lower().partition("e")
+            whole, _, fraction = mantissa.lstrip("-").partition(".")
+            digits = (whole + fraction).lstrip("0")
+            if not digits:
+                return False, "0", 0
+            significant = digits.rstrip("0")
+            scale = int(Decimal(exponent or "0")) - len(fraction) + len(digits) - len(significant)
+            return mantissa.startswith("-"), significant, scale
+
+        def __eq__(self, other):
+            if type(other) is int:  # JSON booleans are not numbers.
+                other = Number(str(other))
+            return isinstance(other, Number) and self.value() == other.value()
+
+    def decode(raw):
+        def invalid_constant(token):
+            raise ValueError(f"Invalid JSON number: {token}")
+
+        return json.loads(raw, parse_int=Number, parse_float=Number, parse_constant=invalid_constant)
+
+    def call(path, data=None, *, record=None, **options):
+        def read(raw):
+            if record is not None:
+                receipts[record] = raw.hex()
+            return decode(raw)
+
+        return request(path, data, read_limit=None, decode=read, **options)
+
+    def original(record):
+        return decode(bytes.fromhex(receipts[record]))
+
+    def replay(actual, record):
+        assert actual == (200, original(record)), (actual, record)
+
+    def fields(result, code=200, **expected):
+        status, body = result
+        assert status == code and isinstance(body, dict), result
+        assert all(k in body and body[k] == v for k, v in expected.items()), (result, expected)
+        return body
+
+    def route(identifier):
+        # Use ordinary JSON decoding for numeric IDs in paths, as in the existing cases.
+        return f"/reservations/{json.loads(identifier.token) if isinstance(identifier, Number) else identifier}"
+
+    def keyed(key):
+        return call("/reservations/by-key", {"key": key})
+
+    def spend(path, key, quantity, **options):
+        return call(path, {"key": key, "quantity": quantity}, **options)
+
+    def create(key, quantity, **options):
+        return spend("/reservations", key, quantity, **conflict, **options)
+
+    def adjust(identifier, operation, key, quantity, **options):
+        if operation == "release":
+            options.update(conflict)
+        return spend(f"{route(identifier)}/{operation}", key, quantity, **options)
+
+    def move(identifier, source, target, **options):
+        return call(route(identifier) + "/transfer", {"from_key": source, "to_key": target}, **conflict, **options)
+
+    def delete(identifier, **options):
+        return call(route(identifier), method="DELETE", **options)
+
+    def restock(key=shared, quantity=4, **options):
+        return spend("/stock/restock", key, quantity, **options)
+
+    def withdraw(**options):
+        return spend("/stock/withdraw", shared, 5, **options)
+
+    def project(result, *names):
+        status, rows = result
+        assert status == 200 and isinstance(rows, list), result
+        assert all(isinstance(row, dict) and all(name in row for name in names) for row in rows), rows
+        return [tuple(row[name] for name in names) for row in rows]
+
+    def history(identifier):
+        return project(call(route(identifier) + "/history"), "operation", "key", "quantity")
+
+    def listing():
+        return project(call("/reservations"), "id", "key", "quantity")
+
+    def same_rows(rows, *expected):
+        return len(rows) == len(expected) and all(row in rows for row in expected)
+
+    def reservation(result, identifier, key, quantity, **extra):
+        return fields(result, id=identifier, key=key, quantity=quantity, **extra)
+
+    def topup(result, key, increment):
+        body = fields(result, id=a, key=key, added=increment)
+        assert body.keys() == {"id", "key", "quantity", "added"}, body
+        return body
+
+    def lookup(identifier, aliases, key=None, quantity=None):
+        direct = call(route(identifier))
+        if key is None:
+            fields(direct, 410, error="cancelled")
+        else:
+            reservation(direct, identifier, key, quantity)
+        for alias in aliases:
+            assert keyed(alias) == direct, (identifier, alias, direct)
+
+    def stock():
+        return fields(call("/stock"))["remaining"]
+
+    def state(remaining, quantity=None):
+        assert stock() == remaining
+        rows = listing()
+        expected = [] if quantity is None else [(a, current, quantity)]
+        assert same_rows(rows, *expected), rows
+        lookup(a, (shared, middle, current), None if quantity is None else current, quantity)
+        lookup(b, (other, moved_other))
+
+    def expect_history(identifier, expected):
+        actual = history(identifier)
+        assert actual == expected, (identifier, actual, expected)
+
+    def histories(expected_a):
+        expect_history(a, expected_a)
+        expect_history(b, b_events)
+
+    def replays():
+        for key in (shared, middle, current):
+            fields(create(key, 3), id=a)
+        replay(adjust(a, "release", shared, 1), "release")
+        replay(adjust(a, "extend", shared, 1), "extend")
+        replay(adjust(a, "extend", distinct, 1), "distinct")
+        replay(move(a, shared, middle), "first-move")
+        replay(move(a, middle, current), "second-move")
+        replay(withdraw(), "withdraw")
+        replay(restock(), "restock")
+        replay(delete(b), "cancel-b")
+
+    def measured(operation):
+        start = time.monotonic_ns()
+        result = operation()
+        return start, time.monotonic_ns(), result
+
+    def orders(*calls):
+        edges = [(i, j) for i, (_, end, _) in enumerate(calls)
+                 for j, (start, _, _) in enumerate(calls) if i != j and end < start]
+        return (order for order in permutations(range(len(calls)))
+                if all(order.index(i) < order.index(j) for i, j in edges))
+
+    a_events = [("create", shared, 3), ("release", shared, 2), ("transfer", middle, 2),
+                ("extend", middle, 3), ("extend", middle, 4), ("transfer", current, 4)]
+    b_events = [("create", other, 1), ("transfer", moved_other, 1), ("cancel", moved_other, 1)]
+    if phase == "before":
+        assert stock() == 5
+        results = simultaneous(lambda: create(shared, 3, record="a"), lambda: create(shared, 3))
+        assert sorted(status for status, _ in results) == [200, 201], results
+        a = fields(results[0], results[0][0])["id"]
+        fields(results[1], results[1][0], id=a)
+        expect_history(a, a_events[:1])
+        b = fields(create(other, 1, record="b"), 201)["id"]
+        assert a != b, (a, b)
+        expect_history(b, b_events[:1])
+        unknown = "history-not-an-id"
+        while route(unknown) in (route(a), route(b)):
+            unknown += "-"
+        assert call(route(unknown) + "/history")[0] == 404
+
+        reservation(adjust(a, "release", shared, 1, record="release"), a, shared, 2, released=1)
+        expect_history(a, a_events[:2])
+        assert adjust(a, "release", pending_release, 2)[0] == 409  # Must leave a positive balance.
+        reservation(move(a, shared, middle, record="first-move"), a, middle, 2)
+        expect_history(a, a_events[:3])
+        fields(restock(record="restock"), key=shared, added=4, remaining=6)
+        expect_history(a, a_events[:3])
+        expect_history(b, b_events[:1])
+
+        # Two keys with equal increments are two commits; two requests with one key are not.
+        calls = simultaneous(
+            lambda: measured(lambda: adjust(a, "extend", shared, 1, record="extend")),
+            lambda: measured(lambda: adjust(a, "extend", shared, 1)),
+            lambda: measured(lambda: adjust(a, "extend", distinct, 1, record="distinct")),
+        )
+        first, duplicate, second = [result for _, _, result in calls]
+        replay(duplicate, "extend")
+        balances = [topup(reply, middle, 1)["quantity"] for reply in (first, second)]
+        assert balances in ([3, 4], [4, 3]), balances
+        assert any((balances[0] == 3) == (min(order.index(0), order.index(1)) < order.index(2))
+                   for order in orders(*calls)), calls
+        assert stock() == 4
+        expect_history(a, a_events[:-1])
+        assert create(middle, 4)[0] == 409  # Affordable, so this tests payload conflict.
+        fields(adjust(a, "extend", shared, 2), 409)
+        fields(call(route(a) + "/extend", b"{"), 400)
+
+        def lookup_then_history():
+            return measured(lambda: keyed(current)), measured(lambda: history(a))
+
+        before_rows = [(a, middle, 4), (b, other, 1)]
+        after_rows = [(a, current, 4), (b, other, 1)]
+        assert same_rows(listing(), *before_rows)
+        expect_history(a, a_events[:-1])
+        expect_history(b, b_events[:1])
+        assert same_rows(listing(), *before_rows)
+        change, pair, listed = simultaneous(
+            lambda: measured(lambda: move(a, middle, current, record="second-move")),
+            lookup_then_history, lambda: measured(listing),
+        )
+        bound, snapshot = pair
+        reservation(change[2], a, current, 4)
+        if bound[2][0] != 404:
+            reservation(bound[2], a, current, 4)
+        assert any(
+            order.index(1) < order.index(2)  # The same caller finished lookup before reading history.
+            and (bound[2][0] == 200) == (order.index(0) < order.index(1))
+            and snapshot[2] == (a_events if order.index(0) < order.index(2) else a_events[:-1])
+            and same_rows(listed[2], *(after_rows if order.index(0) < order.index(3) else before_rows))
+            for order in orders(change, bound, snapshot, listed)
+        ), (bound, snapshot, listed)
+        lookup(a, (shared, middle, current), current, 4)
+        assert same_rows(listing(), *after_rows)
+        expect_history(a, a_events)
+        if route(middle) not in (route(a), route(b)):
+            assert call(route(middle) + "/history")[0] == 404
+
+        reservation(move(b, other, moved_other), b, moved_other, 1)
+        reservation(delete(b, record="cancel-b"), b, moved_other, 1, status="cancelled")
+        histories(a_events)
+        fields(withdraw(record="withdraw"), key=shared, withdrawn=5, remaining=0)
+        histories(a_events)
+        fields(adjust(a, "extend", pending_extend, 2), 409)
+        replays()  # Creation and top-up replay must work even at zero stock.
+        state(0, 4)
+        histories(a_events)
+        saved.write_text(json.dumps(receipts))
+        return
+
+    receipts = json.loads(saved.read_text())
+    a, b = (original(name)["id"] for name in ("a", "b"))
+    histories(a_events)  # Read active and cancelled history before any replay can rebuild it.
+    state(0, 4)
+    replays()
+    histories(a_events)
+    state(0, 4)
+    fields(restock(pending_extend, 2), key=pending_extend, added=2, remaining=2)
+    histories(a_events)
+
+    # Both earlier refusals can now commit. Keep both changes even if the balance
+    # returns to its starting value. All snapshots and receipts must fit one order.
+    operations = (lambda: adjust(a, "release", pending_release, 2, record="late-release"),
+                  lambda: adjust(a, "extend", pending_extend, 2, record="late-extend"),
+                  lambda: history(a), listing, stock)
+    calls = simultaneous(*(lambda op=op: measured(op) for op in operations))
+    partial, increase, snapshot, rows, remaining = [result for _, _, result in calls]
+    release_body = fields(partial, id=a, key=current, released=2)
+    extend_body = topup(increase, current, 2)
+
+    def serial_history(order):
+        balance, available, events = 4, 2, a_events.copy()
+        for index in order:
+            if index in (0, 1):
+                delta = -2 if index == 0 else 2
+                balance += delta
+                available -= delta
+                body = release_body if index == 0 else extend_body
+                if body["quantity"] != balance:
+                    return None
+                events.append(("release" if index == 0 else "extend", current, balance))
+            elif index == 2 and snapshot != events:
+                return None
+            elif index == 3 and not same_rows(rows, (a, current, balance)):
+                return None
+            elif index == 4 and remaining != available:
+                return None
+        return events
+
+    final = history(a)
+    assert any(final == serial_history(order) for order in orders(*calls)), (calls, final)
+    replay(adjust(a, "release", pending_release, 2), "late-release")
+    replay(adjust(a, "extend", pending_extend, 2), "late-extend")
+    histories(final)
+    state(2, 4)
+
+    cancelled, duplicate = simultaneous(lambda: delete(a, record="cancel-a"), lambda: delete(a))
+    reservation(cancelled, a, current, 4, status="cancelled")
+    replay(duplicate, "cancel-a")
+    final += [("cancel", current, 4)]
+    histories(final)
+    state(6)
+    for key in (shared, current):
+        assert create(key, 3)[0] == 409
+    assert adjust(a, "release", shared, 1)[0] == 410
+    fields(adjust(a, "extend", shared, 1), 410)
+    assert move(a, middle, current)[0] == 410
+    histories(final)
+    state(6)
+
+
 def check(case, phase):
     for _ in range(50):
         try:
@@ -1598,6 +1908,9 @@ def check(case, phase):
         return
     if case == "withdrawal":
         check_withdrawal(phase, saved)
+        return
+    if case == "history":
+        check_history(phase, saved)
         return
     if phase == "before":
         assert request("/stock") == (200, {"remaining": 5})
