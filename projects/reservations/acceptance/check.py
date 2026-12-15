@@ -1215,6 +1215,359 @@ def check_listing(phase, saved):
     gone(a, original, middle, moved)
 
 
+def check_withdrawal(phase, saved):
+    shared, current, dead = "withdraw-shared", "withdraw-current", "withdraw-cancelled"
+    deferred, invalid_key = "withdraw-deferred", "withdraw-invalid"
+    early, unfunded = "withdraw-early", "withdraw-unfunded"
+    observed = {}
+    status_only = {"skip_body_for": (400, 409)}  # No new error-body contract.
+
+    def exact_json(raw):
+        def invalid_constant(token):
+            raise ValueError(f"Invalid JSON number: {token}")
+
+        return json.loads(raw, parse_float=Decimal, parse_constant=invalid_constant)
+
+    def call(path, data=None, *, record=None, **options):
+        def decode(raw):
+            if record is not None:
+                observed[record] = raw.hex()  # Preserve arbitrary JSON values across restart.
+            return exact_json(raw)
+
+        return request(path, data, read_limit=None, decode=decode, **options)
+
+    def original(record, status=200):
+        return status, exact_json(bytes.fromhex(observed[record]))
+
+    def comparable(value):
+        # The tuple tag can't collide with any parsed JSON value (arrays are lists).
+        if isinstance(value, bool):
+            return (value,)
+        if isinstance(value, list):
+            return [comparable(item) for item in value]
+        if isinstance(value, dict):
+            return {key: comparable(item) for key, item in value.items()}
+        return value
+
+    def same_reply(actual, expected):
+        assert (actual[0], comparable(actual[1])) == (expected[0], comparable(expected[1])), (actual, expected)
+
+    def spend(path, key, quantity, **options):
+        return call(path, {"key": key, "quantity": quantity}, **options)
+
+    def withdraw(key, quantity, **options):
+        return spend("/stock/withdraw", key, quantity, **status_only, **options)
+
+    def add(key, quantity, **options):
+        return spend("/stock/restock", key, quantity, **options)
+
+    def create(key, quantity, **options):
+        return spend("/reservations", key, quantity, skip_body_for=(409,), **options)
+
+    def route(identifier):
+        # Use the same spelling as existing cases, including ordinary decoding for numeric IDs.
+        if isinstance(identifier, Decimal):
+            identifier = float(identifier)
+        return f"/reservations/{identifier}"
+
+    def adjust(identifier, operation, key, quantity, **options):
+        return spend(route(identifier) + "/" + operation, key, quantity, **options)
+
+    def move(identifier, source, target, **options):
+        return call(route(identifier) + "/transfer", {"from_key": source, "to_key": target}, **options)
+
+    def delete(identifier, **options):
+        return call(route(identifier), method="DELETE", **options)
+
+    def keyed(key):
+        return call("/reservations/by-key", {"key": key})
+
+    def units(value):
+        assert type(value) in (int, Decimal), value
+        return value
+
+    def fields(result, code=200, **expected):
+        status, body = result
+        assert status == code and isinstance(body, dict), result
+        for name, value in expected.items():
+            actual = body[name]
+            if name in ("quantity", "remaining", "withdrawn", "added", "released"):
+                actual = units(actual)
+            assert comparable(actual) == comparable(value), (result, expected)
+        return body
+
+    def receipt(result, key, withdrawn):
+        return units(fields(result, key=key, withdrawn=withdrawn)["remaining"])
+
+    def stock_read(result):
+        return units(fields(result)["remaining"])
+
+    def stock(expected):
+        fields(call("/stock"), remaining=expected)
+
+    def listing():
+        status, body = call("/reservations")
+        assert status == 200 and isinstance(body, list), (status, body)
+        return [(row["id"], row["key"], units(row["quantity"])) for row in body]
+
+    def same_rows(observed_rows, expected_rows):
+        return len(observed_rows) == len(expected_rows) and all(row in observed_rows for row in expected_rows)
+
+    def state(remaining, *active, aliases=()):
+        rows = listing()
+        assert same_rows(rows, active), (rows, active)
+        for identifier, key, quantity in active:
+            direct = call(route(identifier))
+            fields(direct, id=identifier, key=key, quantity=quantity)
+            same_reply(keyed(key), direct)
+        for key in aliases:
+            same_reply(keyed(key), call(route(a)))
+        stock(remaining)
+
+    def gone(identifier, *keys):
+        direct = call(route(identifier))
+        fields(direct, 410, error="cancelled")
+        for key in keys:
+            same_reply(keyed(key), direct)
+
+    def history():
+        for key in (shared, current):
+            fields(create(key, 3), id=a)
+            stock(0)
+        for record, replay in (
+            ("release", lambda: adjust(a, "release", shared, 1)),
+            ("extend", lambda: adjust(a, "extend", shared, 2)),
+            ("transfer", lambda: move(a, shared, current)),
+            ("restock", lambda: add(shared, 2)),
+            ("cancel", lambda: delete(b)),
+        ):
+            same_reply(replay(), original(record))
+            stock(0)
+        gone(b, dead)
+        assert create(dead, 1)[0] == 409
+        state(0, (a, current, 4), aliases=(shared,))
+
+    def timed_race(*operations):
+        def measure(operation):
+            def run():
+                start = time.monotonic_ns()
+                result = operation()
+                return start, time.monotonic_ns(), result
+            return run
+
+        calls = simultaneous(*(measure(op) for op in operations))
+        edges = [(i, j) for i, (_, end, _) in enumerate(calls)
+                 for j, (start, _, _) in enumerate(calls) if i != j and end < start]
+        orders = [order for order in permutations(range(len(calls)))
+                  if all(order.index(i) < order.index(j) for i, j in edges)]
+        return [result for _, _, result in calls], orders
+
+    def serial_stock(initial, orders, *events):
+        # (stock delta if accepted, accepted, observed post-event stock or None).
+        # All debits in these histories use fresh keys; a rejected one must not fit.
+        def matches(order):
+            balance = initial
+            for index in order:
+                delta, accepted, seen = events[index]
+                if accepted != (balance + delta >= 0):
+                    return False
+                if accepted:
+                    balance += delta
+                if seen is not None and balance != seen:
+                    return False
+            return True
+
+        assert any(matches(order) for order in orders), (initial, events, orders)
+
+    def debit(result, key, quantity):
+        if result[0] == 409:
+            return -quantity, False, None
+        return -quantity, True, receipt(result, key, quantity)
+
+    def read_event(result):
+        return 0, True, stock_read(result)
+
+    if phase == "before":
+        stock(5)
+        a = fields(create(shared, 3, record="a"), 201)["id"]
+        b = fields(create(dead, 1, record="b"), 201)["id"]
+        assert a != b
+        cancelled = delete(b, record="cancel")
+        fields(cancelled, id=b, key=dead, quantity=1, status="cancelled")
+        credited = add(shared, 2, record="restock")
+        fields(credited, key=shared, added=2, remaining=4)
+        released = adjust(a, "release", shared, 1, record="release")
+        fields(released, id=a, key=shared, quantity=2, released=1)
+        moved = move(a, shared, current, record="transfer")
+        fields(moved, id=a, key=current, quantity=2)
+        topped = adjust(a, "extend", shared, 2, record="extend")
+        fields(topped, id=a, key=current, quantity=4, added=2)
+        state(3, (a, current, 4), aliases=(shared,))
+
+        for payload in (b"{", [], {}, {"quantity": 1}, {"key": invalid_key},
+                        {"key": "", "quantity": 1}, {"key": 1, "quantity": 1},
+                        *({"key": invalid_key, "quantity": q} for q in (0, -1, True, "1", 1.5))):
+            assert call("/stock/withdraw", payload, **status_only)[0] == 400
+            stock(3)
+        assert withdraw(deferred, 6)[0] == 409  # Reserved units cannot cover the shortfall.
+        stock(3)
+        early_reply = withdraw(early, 1, record="early")
+        assert receipt(early_reply, early, 1) == 2
+        stock(2)
+        replies = simultaneous(lambda: withdraw(shared, 2, record="debit"),
+                               *(lambda: withdraw(shared, 2) for _ in range(3)))
+        for reply in replies:
+            assert receipt(reply, shared, 2) == 0
+            same_reply(reply, replies[0])
+        assert withdraw(shared, True)[0] == 400  # Validate even for a successful key.
+        # Equivalence is by decoded string and numeric value, not request bytes.
+        same_reply(call("/stock/withdraw", b'{"quantity":2e0,"key":"\\u0077ithdraw-shared"}'), replies[0])
+        assert keyed(deferred)[0] == 404
+        history()
+        assert create(unfunded, 1)[0] == 409
+        fields(adjust(a, "extend", unfunded, 1), 409)
+        state(0, (a, current, 4), aliases=(shared,))
+        saved.write_text(json.dumps(observed))
+        return
+
+    observed = json.loads(saved.read_text())
+    a, b = (original(record, 201)[1]["id"] for record in ("a", "b"))
+    state(0, (a, current, 4), aliases=(shared,))  # Read committed state before any replay.
+    gone(b, dead)
+    history()
+    same_reply(withdraw(early, 1), original("early"))  # Historical nonzero remaining at zero stock.
+    stock(0)
+    funded = add("fund-deferred", 6)
+    fields(funded, added=6, remaining=6)
+    assert withdraw(shared, 1)[0] == 409  # Affordable, but the key's original quantity is durable.
+    assert create(current, 4)[0] == 409  # Affordable, but not the original creation quantity.
+    same_reply(withdraw(shared, 2), original("debit"))
+    state(6, (a, current, 4), aliases=(shared,))
+    assert receipt(withdraw(deferred, 6), deferred, 6) == 0  # Exact retry, larger than initial stock.
+    assert keyed(deferred)[0] == 404
+    same_reply(add("fund-deferred", 6), funded)
+    stock(0)
+
+    # No stock until the partial release commits; a refusal is legal if it was first.
+    (partial, taken, read), orders = timed_race(lambda: adjust(a, "release", "fund-invalid", 1),
+                                                lambda: withdraw(invalid_key, 1), lambda: call("/stock"))
+    fields(partial, id=a, key=current, quantity=3, released=1)
+    serial_stock(0, orders, (1, True, None), debit(taken, invalid_key, 1), read_event(read))
+    if taken[0] == 409:
+        state(1, (a, current, 3))
+        taken = withdraw(invalid_key, 1)
+    assert receipt(taken, invalid_key, 1) == 0  # Invalid/insufficient attempts did not poison the key.
+    state(0, (a, current, 3), aliases=(shared,))
+
+    # A successful withdrawal key is still free for a fresh transfer destination.
+    assert keyed(early)[0] == 404
+    fields(move(a, current, early), id=a, key=early, quantity=3)
+    for key in (shared, current, early):
+        fields(create(key, 3), id=a)
+    same_reply(withdraw(early, 1), original("early"))
+    aliases = (shared, current)
+    state(0, (a, early, 3), aliases=aliases)
+
+    fields(add(deferred, 7), key=deferred, added=7, remaining=7)  # Independent of the withdrawal binding.
+    fields(adjust(a, "extend", unfunded, 1), id=a, key=early, quantity=4, added=1)
+    state(6, (a, early, 4), aliases=aliases)
+    amounts = (1, 2)  # Either would succeed on its own, and the loser still fits after the winner.
+    payloads, orders = timed_race(*(lambda q=q: withdraw("withdraw-payload", q) for q in amounts))
+    assert sorted(status for status, _ in payloads) == [200, 409], payloads
+    winner = 0 if payloads[0][0] == 200 else 1
+    assert any(order[0] == winner for order in orders), (payloads, orders)
+    remaining = 6 - amounts[winner]
+    assert receipt(payloads[winner], "withdraw-payload", amounts[winner]) == remaining
+    assert withdraw("withdraw-payload", amounts[1 - winner])[0] == 409
+    stock(remaining)
+
+    # All distinct keys fit, so there must be no lost debit or normalized key collision.
+    distinct = (" Stock +é ", "Stock +é", "stock +é")
+    results, orders = timed_race(*(lambda key=key: withdraw(key, 1) for key in distinct),
+                                lambda: call("/stock"))
+    serial_stock(remaining, orders, *((-1, True, receipt(reply, key, 1))
+                                     for key, reply in zip(distinct, results)), read_event(results[-1]))
+    remaining -= len(distinct)
+    state(remaining, (a, early, 4), aliases=aliases)
+    same_reply(withdraw("withdraw-payload", amounts[winner]), payloads[winner])
+    stock(remaining)
+    if remaining == 2:
+        assert receipt(withdraw("trim-to-one", 1), "trim-to-one", 1) == 1
+    stock(1)
+    assert keyed(distinct[0])[0] == 404
+
+    # One unit cannot be spent by two withdrawals, nor by a withdrawal and creation/top-up.
+    left, right = "last-left", "last-right"
+    results, orders = timed_race(lambda: withdraw(left, 1), lambda: withdraw(right, 1),
+                                lambda: create(unfunded, 1),
+                                lambda: adjust(a, "extend", "last-topup", 1), lambda: call("/stock"))
+    first, second, purchase, topup, read = results
+    assert purchase[0] in (201, 409), purchase
+    assert topup[0] in (200, 409), topup
+    bought, extended = purchase[0] == 201, topup[0] == 200
+    if extended:
+        fields(topup, id=a, key=early, quantity=5, added=1)
+    else:
+        fields(topup, 409)
+    serial_stock(1, orders, debit(first, left, 1), debit(second, right, 1),
+                 (-1, bought, None), (-1, extended, None), read_event(read))
+    balance = 4 + extended
+    active = []
+    if bought:
+        c = fields(purchase, 201)["id"]
+        assert c != a and c != b
+        active.append((c, unfunded, 1))
+    else:
+        assert keyed(unfunded)[0] == 404
+    live = (a, early, balance)
+    state(0, live, *active, aliases=aliases)
+
+    # The preceding debit is complete: creation can only succeed using the cancellation refund.
+    # Its key was already used successfully for withdrawal, not creation.
+    (refund, replacement, read, rows), orders = timed_race(
+        lambda: delete(a), lambda: create(invalid_key, 1), lambda: call("/stock"), listing)
+    fields(refund, id=a, key=early, quantity=balance, status="cancelled")
+    assert replacement[0] in (201, 409), replacement
+    funded_replacement = replacement[0] == 201
+    post_create = list(active)
+    if funded_replacement:
+        identifier = fields(replacement, 201)["id"]
+        assert identifier not in [a, b, *(row[0] for row in active)]
+        post_create.append((identifier, invalid_key, 1))
+
+    def matches_refund(order):
+        cancel_at, create_at, stock_at, list_at = map(order.index, range(4))
+        if funded_replacement != (cancel_at < create_at):
+            return False
+        expected_stock = balance * (cancel_at < stock_at) - (funded_replacement and create_at < stock_at)
+        expected_rows = ([live, *active] if list_at < cancel_at else
+                         post_create if funded_replacement and create_at < list_at else active)
+        return read_stock == expected_stock and same_rows(rows, expected_rows)
+
+    read_stock = stock_read(read)
+    assert any(matches_refund(order) for order in orders), (refund, replacement, read, rows, orders)
+    remaining = balance - funded_replacement
+    state(remaining, *post_create)
+    same_reply(delete(a), refund)
+    gone(a, shared, current, early)
+    for key in (shared, current, early):
+        assert create(key, 3)[0] == 409
+    same_reply(withdraw(shared, 2), original("debit"))  # Cancellation cannot retire a withdrawal key.
+    stock(remaining)
+    rejected = left if first[0] == 409 else right
+    assert receipt(withdraw(rejected, 2), rejected, 2) == remaining - 2
+    remaining -= 2
+    state(remaining, *post_create)
+    if not funded_replacement:
+        # If creation arrived before the refund, retry it now to check key independence either way.
+        identifier = fields(create(invalid_key, 1), 201)["id"]
+        assert identifier not in [a, b, *(row[0] for row in active)]
+        post_create.append((identifier, invalid_key, 1))
+        remaining -= 1
+    fields(create(invalid_key, 1), id=identifier)
+    state(remaining, *post_create)
+
+
 def check(case, phase):
     for _ in range(50):
         try:
@@ -1242,6 +1595,9 @@ def check(case, phase):
         return
     if case == "listing":
         check_listing(phase, saved)
+        return
+    if case == "withdrawal":
+        check_withdrawal(phase, saved)
         return
     if phase == "before":
         assert request("/stock") == (200, {"remaining": 5})
