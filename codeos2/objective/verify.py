@@ -146,11 +146,12 @@ def offline(objective, candidate, box, evidence, *, require_checks=False):
     note = evidence / "framework-not-applicable.log"
     note.unlink(missing_ok=True)
     if project is not None:
-        # Local verification may reuse this evidence directory on a retry.
-        for label in ("candidate", "baseline"):
-            for log in evidence.glob(f"{label}-python-*.log"):
-                log.unlink(missing_ok=True)
-            (evidence / f"{label}-node.log").unlink(missing_ok=True)
+        # Keep earlier suite logs, outside the root logs that the current attempt records.
+        stale = [log for label in ("candidate", "baseline") for log in evidence.glob(f"{label}-*.log")]
+        if stale:
+            earlier = Path(mkdtemp(prefix=f"{evidence.name}-earlier-", dir=evidence.parent))
+            for log in stale:
+                log.rename(earlier / log.name)
         note.write_text("Candidate and baseline Python and Node framework suites are not applicable: "
                         f"all changed paths are within the protected maintenance boundary of {project.as_posix()!r}.\n")
     mounts = [(baseline, "/baseline"), (proposed, "/candidate")]
