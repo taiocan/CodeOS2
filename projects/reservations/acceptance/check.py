@@ -1,6 +1,9 @@
 """Black-box checks with the verifier's own persistent observations."""
 from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from email.message import Message
+from html.parser import HTMLParser
+from http.cookiejar import CookieJar
 from itertools import permutations
 import json
 from pathlib import Path
@@ -8,8 +11,9 @@ import sys
 from threading import Barrier
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlencode, urldefrag, urljoin, urlsplit
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener, urlopen
+from uuid import uuid4
 
 
 def request(path, data=None, method=None, *, skip_body_for=(), read_limit=4096, decode=json.loads):
@@ -1878,6 +1882,597 @@ def check_history(phase, saved):
     state(6)
 
 
+class BookingHTML(HTMLParser):
+    """Read semantic HTML and native controls; do not run scripts or render CSS."""
+
+    class Element:
+        def __init__(self, tag, attrs=(), parent=None):
+            self.tag, self.attrs, self.parent = tag, dict(attrs), parent
+            self.children = []
+
+        def ancestors(self):
+            node = self.parent
+            while node is not None:
+                yield node
+                node = node.parent
+
+        def hidden(self):
+            return any(node.tag in {"head", "script", "style", "template"}
+                       or "hidden" in node.attrs
+                       or (node.tag == "input" and node.attrs.get("type", "").lower() == "hidden")
+                       for node in (self, *self.ancestors()))
+
+        def nodes(self):
+            for node in self.children:
+                if not isinstance(node, str):
+                    yield node
+                    yield from node.nodes()
+
+        def text(self):
+            return "".join(node if isinstance(node, str) else node.text()
+                           for node in self.children if isinstance(node, str) or not node.hidden())
+
+        def marked(self, role):
+            return [node for node in self.nodes()
+                    if node.attrs.get("data-booking") == role and not node.hidden()]
+
+    void = set("area base br col embed hr img input link meta param source track wbr".split())
+    peers = {"li": {"li"}, "tr": {"tr"}, "td": {"td", "th"}, "th": {"td", "th"},
+             "option": {"option"}, "optgroup": {"option", "optgroup"},
+             "dt": {"dt", "dd"}, "dd": {"dt", "dd"}}
+
+    def __init__(self, source):
+        super().__init__()
+        self.root = self.Element("")
+        self.stack = [self.root]
+        self.feed(source)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        while self.stack[-1].tag in self.peers.get(tag, ()):
+            self.stack.pop()
+        node = self.Element(tag, attrs, self.stack[-1])
+        node.parent.children.append(node)
+        if tag not in self.void:
+            self.stack.append(node)
+
+    handle_startendtag = handle_starttag  # HTML non-void tags are not closed by a slash.
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data):
+        self.stack[-1].children.append(data)
+
+
+class BookingHTTP:
+    """Separate a native submission from result navigation so GET cannot hide a write."""
+
+    origin = "http://127.0.0.1:8080/"
+    redirects = {301, 302, 303, 307, 308}
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    def __init__(self):
+        self.browser = build_opener(self.NoRedirect(), HTTPCookieProcessor(CookieJar()))
+        self.api = build_opener(self.NoRedirect())
+
+    @classmethod
+    def local(cls, base, target):
+        url = urldefrag(urljoin(base, target))[0]
+        assert urlsplit(url)[:2] == urlsplit(cls.origin)[:2], url
+        return url
+
+    @staticmethod
+    def send(opener, query):
+        try:
+            return opener.open(query, timeout=4)
+        except HTTPError as error:
+            return error
+
+    def json_get(self, path, expected):
+        # No Content-Type, Accept, cookies or redirects: exercise legacy reads directly.
+        with self.send(self.api, Request(urljoin(self.origin, path))) as response:
+            assert response.status == expected, (path, response.status, expected)
+            return json.load(response)
+
+    @staticmethod
+    def encode(fields, enctype):
+        if enctype == "text/plain":
+            return enctype, "".join(f"{key}={value}\r\n" for key, value in fields).encode("utf-8")
+        if enctype == "multipart/form-data":
+            boundary = uuid4().hex
+            parts = []
+            for key, value in fields:
+                key = key.replace('"', "%22").replace("\r", "%0D").replace("\n", "%0A")
+                parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n')
+            parts.append(f"--{boundary}--\r\n")
+            return f"{enctype}; boundary={boundary}", "".join(parts).encode("utf-8")
+        return "application/x-www-form-urlencoded", urlencode(fields).encode("ascii")
+
+    def exchange(self, url, fields=None, enctype="application/x-www-form-urlencoded"):
+        headers = {"Accept": "text/html,application/xhtml+xml"}
+        data = None
+        if fields is not None:
+            headers["Content-Type"], data = self.encode(fields, enctype)
+        started = time.monotonic_ns()
+        with self.send(self.browser, Request(url, data=data, headers=headers)) as response:
+            status, headers, body = response.status, response.headers, response.read()
+        return url, status, headers, body, (started, time.monotonic_ns())
+
+    def document(self, response):
+        # Only follow GET navigation here. In particular, do not turn a 307/308
+        # from a POST into an invented GET or retry a write implicitly.
+        for _ in range(8):
+            url, status, headers, body, interval = response
+            if status in self.redirects:
+                response = self.exchange(self.local(url, headers["Location"]))
+                continue
+            assert headers.get_content_type() == "text/html", (url, status, headers)
+            encoding = headers.get_content_charset()
+            if encoding is None:
+                preview = BookingHTML(body[:1024].decode("latin-1")).root
+                for node in preview.nodes():
+                    if node.tag != "meta":
+                        continue
+                    encoding = node.attrs.get("charset")
+                    if not encoding and node.attrs.get("http-equiv", "").lower() == "content-type":
+                        declaration = Message()
+                        declaration["Content-Type"] = node.attrs.get("content", "")
+                        encoding = declaration.get_content_charset()
+                    if encoding:
+                        break
+            return url, status, BookingHTML(body.decode(encoding or "utf-8-sig")).root, interval
+        raise AssertionError(f"Too many redirects: {response[0]}")
+
+    def get(self, url):
+        return self.document(self.exchange(url))
+
+    def result(self, response):
+        assert response[1] not in (307, 308), (response[0], "expected final POST or GET redirect")
+        return self.document(response)
+
+    def target(self, doc, target):
+        url, _, root, _ = doc
+        base = next((node.attrs["href"] for node in root.nodes()
+                     if node.tag == "base" and "href" in node.attrs), url)
+        return self.local(urljoin(url, base), target)
+
+    def link(self, doc, node):
+        assert node.tag == "a" and "href" in node.attrs, node.attrs
+        return self.target(doc, node.attrs["href"])
+
+    def region(self, doc, role):
+        for _ in range(5):
+            node = web_one(doc[2].marked(role), role)
+            if node.tag != "a":
+                return doc, node
+            doc = self.get(self.link(doc, node))
+        raise AssertionError(f"No {role} region: {doc[0]}")
+
+    def form(self, doc, form, values=None, *, invalid=False):
+        """Construct a submission from a small native-form subset, not a browser engine."""
+        assert form.tag == "form", form.tag
+        values = values or {}
+
+        def belongs(node):
+            if "form" in node.attrs:
+                return bool(form.attrs.get("id")) and node.attrs["form"] == form.attrs["id"]
+            return next((parent for parent in node.ancestors() if parent.tag == "form"), None) is form
+
+        def enabled(node):
+            if "disabled" in node.attrs:
+                return False
+            for parent in node.ancestors():
+                if parent.tag == "fieldset" and "disabled" in parent.attrs:
+                    legend = next((child for child in parent.children
+                                   if not isinstance(child, str) and child.tag == "legend"), None)
+                    if legend not in node.ancestors():
+                        return False
+            return True
+
+        def kind(node):
+            return node.attrs.get("type", "submit" if node.tag == "button" else "text").lower()
+
+        controls = [node for node in doc[2].nodes() if node.tag in {"input", "textarea", "select", "button"}
+                    and belongs(node) and enabled(node)]
+        submit = next((node for node in controls if node.tag in {"input", "button"}
+                       and kind(node) == "submit" and not node.hidden()), None)
+        assert submit is not None, (doc[0], "no native submit control")
+        button = submit.attrs
+        assert button.get("formmethod", form.attrs.get("method", "get")).lower() == "post"
+        enctype = button.get("formenctype", form.attrs.get("enctype", "")).lower()
+        validate = not invalid and "novalidate" not in form.attrs and "formnovalidate" not in button
+        inputs = {web_one([node for node in controls if node.attrs.get("data-booking") == role
+                           and not node.hidden()], role): value for role, value in values.items()}
+        assert all(node.attrs.get("name") and node.tag != "button" and "readonly" not in node.attrs
+                   and (node.tag != "input" or kind(node) in {"text", "search", "number", "password"})
+                   for node in inputs), (doc[0], values)
+        fields = []
+        for node in controls:
+            attrs = node.attrs
+            name = attrs.get("name")
+            if node.tag == "select":
+                options = [(opt.attrs.get("value", " ".join(opt.text().split())), opt)
+                           for opt in node.nodes() if opt.tag == "option" and "disabled" not in opt.attrs
+                           and not any(p.tag == "optgroup" and "disabled" in p.attrs for p in opt.ancestors())]
+                if node in inputs:
+                    chosen = [pair for pair in options if inputs[node] in (pair[0], pair[1].text().strip())]
+                    if not chosen and invalid and name:
+                        fields.append((name, inputs[node]))  # Deliberate server-side negative probe.
+                        continue
+                    selected = [web_one(chosen, f"select option {inputs[node]}")[0]]
+                else:
+                    selected = [value for value, opt in options if "selected" in opt.attrs]
+                    if "multiple" not in attrs:
+                        selected = selected[-1:] or [value for value, _ in options[:1]]
+                if validate and "required" in attrs:
+                    assert any(selected), (doc[0], attrs)
+                if name:
+                    fields.extend((name, value) for value in selected)
+                continue
+            control_type = kind(node)
+            if node is submit:
+                value = attrs.get("value", "")
+            elif node.tag == "button" or control_type in {"submit", "image", "reset", "button", "file"}:
+                continue
+            elif control_type in {"checkbox", "radio"}:
+                # A visible required checkbox can be checked as part of the journey.
+                if "checked" not in attrs and not (control_type == "checkbox" and "required" in attrs
+                                                     and not node.hidden()):
+                    continue
+                value = attrs.get("value", "on")
+            else:
+                value = inputs.get(node, node.text() if node.tag == "textarea" else attrs.get("value", ""))
+                if validate and control_type != "hidden":
+                    assert value or "required" not in attrs, (doc[0], attrs)
+                    if node in inputs and control_type != "number":
+                        length = len(value.encode("utf-16-le")) // 2
+                        minimum, maximum = (attrs.get(bound, "") for bound in ("minlength", "maxlength"))
+                        assert not minimum.isdecimal() or length >= int(minimum), (attrs, value)
+                        assert not maximum.isdecimal() or length <= int(maximum), (attrs, value)
+                    if control_type == "number" and value:
+                        try:
+                            number = Decimal(value)
+                        except InvalidOperation:
+                            raise AssertionError((doc[0], attrs, value)) from None
+                        assert number.is_finite(), value
+                        limits = {}
+                        for bound in ("min", "max", "step", "value"):
+                            try:
+                                limit = Decimal(attrs.get(bound, ""))
+                                if limit.is_finite():
+                                    limits[bound] = limit
+                            except InvalidOperation:
+                                pass
+                        assert limits.get("min", number) <= number <= limits.get("max", number), (attrs, value)
+                        step = limits.get("step", 1)
+                        if attrs.get("step", "").lower() != "any":
+                            base = limits.get("min", limits.get("value", 0))
+                            assert (number - base) % (step if step > 0 else 1) == 0, (attrs, value)
+            if name:
+                fields.append((name, value))
+        action = button.get("formaction", form.attrs.get("action", ""))
+        return (self.target(doc, action) if action else doc[0]), fields, enctype
+
+
+def web_one(nodes, role):
+    assert len(nodes) == 1, (role, len(nodes))
+    return nodes[0]
+
+
+def web_fact(region, role, *, exclude=None):
+    node = web_one([item for item in region.marked(role) if exclude not in item.ancestors()], role)
+    text = node.text()
+    assert text.strip(), (role, "no displayed fact")
+    value = node.attrs.get("data-booking-value", text if role == "key" else text.strip())
+    if role in {"available", "quantity"}:
+        assert value.isdecimal(), (role, value)
+        return int(value)
+    return value
+
+
+def check_web(phase, saved):
+    web = BookingHTTP()
+    first = ' web + & <span> " café %2B '
+    moved = "moved ' & <b> café + %26"
+    second, pending, rival = "from JSON", "retry when stocked", "last units"
+    a_events = [("create", first, 6), ("release", first, 2), ("extend", first, 3),
+                ("transfer", moved, 3)]
+    b_events = [("create", second, 2)]
+
+    def project(obj, *fields):
+        return tuple(obj[field] for field in fields)
+
+    def route(identifier):
+        return "/reservations/" + quote(str(identifier), safe="")
+
+    def api(path, payload=None, *, status=200, **options):
+        actual, body = request(path, payload, read_limit=None, **options)
+        assert actual == status, (path, actual, status, body)
+        return body
+
+    def lookup(key, status=200):
+        return api("/reservations/by-key", {"key": key}, status=status)
+
+    def stock_and_list(stock, *active):
+        assert web.json_get("/stock", 200)["remaining"] == stock
+        listed = [project(row, "id", "key", "quantity") for row in web.json_get("/reservations", 200)]
+        assert len(listed) == len(active) and all(row in listed for row in active), listed
+
+    def committed(booking, events, *, cancelled=False):
+        identifier, key, qty = booking
+        path = route(identifier)
+        record = web.json_get(path, 410 if cancelled else 200)
+        if cancelled:
+            assert record["error"] == "cancelled", record
+        else:
+            assert project(record, "id", "key", "quantity") == booking, record
+        assert lookup(key, 410 if cancelled else 200) == record
+        actual = [project(row, "operation", "key", "quantity") for row in web.json_get(path + "/history", 200)]
+        assert actual == events, (booking, actual, events)
+
+    def listing(doc, active):
+        doc, region = web.region(doc, "list")
+        assert 200 <= doc[1] < 300, doc[:2]
+        rows = [(web_fact(row, "key"), web_fact(row, "quantity"),
+                 web.link(doc, web_one(row.marked("open"), "open"))) for row in region.marked("row")]
+        assert sorted((key, qty) for key, qty, _ in rows) == sorted((key, qty) for _, key, qty in active), rows
+        return {key: url for key, _, url in rows}
+
+    def overview(stock, *active):
+        home = web.get(web.origin)
+        assert 200 <= home[1] < 300, home[:2]
+        available = web_fact(home[2], "available")
+        assert available == stock, (home[0], available, stock)
+        links = listing(home, active)
+        stock_and_list(stock, *active)
+        return home, links
+
+    def details(doc, *, inline_only=False):
+        root = web_one(doc[2].marked("details"), "details")
+        history = web_one(doc[2].marked("history"), "history")
+        state = web_fact(root, "status", exclude=history)
+        assert state in ("active", "cancelled"), state
+        assert 200 <= doc[1] < 300 or (state == "cancelled" and doc[1] == 410), doc[:2]
+        assert bool(doc[2].marked("cancel")) == (state == "active"), (doc[0], state)
+        booking = tuple(web_fact(root, role, exclude=history) for role in ("id", "key", "quantity"))
+        if history.tag == "a":
+            if inline_only:
+                return booking, state, None
+            history_doc, history = web.region(doc, "history")
+            assert (200 <= history_doc[1] < 300 or (state == "cancelled" and history_doc[1] == 410)), history_doc[:2]
+        events = [tuple(web_fact(event, role) for role in ("operation", "key", "quantity"))
+                  for event in history.marked("event")]
+        return booking, state, events
+
+    def expected(booking, events, cancelled=False):
+        identifier, key, qty = booking
+        return (str(identifier), key, qty), "cancelled" if cancelled else "active", events
+
+    def see(url, booking, events, cancelled=False):
+        doc = web.get(url)
+        assert details(doc) == expected(booking, events, cancelled), (url, booking)
+        return doc
+
+    def creation(doc, key, qty, *, invalid=False):
+        # Recovery may go via entry, rather than requiring the error page to contain the form.
+        for _ in range(5):
+            if doc[2].marked("create"):
+                break
+            links = [link for role in ("home", "list") for link in doc[2].marked(role) if link.tag == "a"]
+            assert links, (doc[0], "no link to recover creation")
+            doc = web.get(web.link(doc, links[0]))
+        doc, form = web.region(doc, "create")
+        assert 200 <= doc[1] < 500, doc[:2]
+        return web.form(doc, form, {"key": key, "quantity": str(qty)}, invalid=invalid)
+
+    def cancellation(doc):
+        doc, form = web.region(doc, "cancel")
+        return web.form(doc, form)
+
+    def feedback(result, role):
+        assert 200 <= result[1] < 500 and web_one(result[2].marked(role), role).text().strip(), result[:2]
+
+    def result_booking(result, booking, events, active, *, bookmark=None, cancelled=False):
+        if result[2].marked("open") and not result[2].marked("list"):
+            result = web.get(web.link(result, web_one(result[2].marked("open"), "open")))
+        elif not result[2].marked("details"):
+            feedback(result, "notice")
+            if bookmark is None:
+                if not result[2].marked("list"):
+                    result = web.get(web.link(result, web_one(result[2].marked("home"), "home")))
+                bookmark = listing(result, active)[booking[1]]
+            result = web.get(bookmark)
+        assert details(result) == expected(booking, events, cancelled), (result[0], booking)
+        return result
+
+    def return_to_list(doc, active):
+        links = [node for node in doc[2].marked("home") + doc[2].marked("list") if node.tag == "a"]
+        assert links, (doc[0], "no link back to bookings")
+        return listing(web.get(web.link(doc, links[0])), active)
+
+    def checkpoint(stock, active, booking, events, *, cancelled=False):
+        stock_and_list(stock, *active)
+        committed(booking, events, cancelled=cancelled)
+
+    if phase == "before":
+        overview(5)
+        api("/stock/restock", {"key": "more than initial stock", "quantity": 4})
+        overview(9)
+        api("/stock/withdraw", {"key": "shared withdrawal", "quantity": 1})
+        home, _ = overview(8)
+        invalid_post = web.exchange(*creation(home, first, 0, invalid=True))
+        stock_and_list(8)
+        invalid = web.result(invalid_post)
+        feedback(invalid, "error")
+        stock_and_list(8)
+        lookup(first, 404)
+        # Actually correct the rejected submission using its recovery path.
+        created = web.exchange(*creation(invalid, first, 6))
+        a = (lookup(first)["id"], first, 6)
+        checkpoint(2, (a,), a, a_events[:1])  # Before any result GET.
+        result_booking(web.result(created), a, a_events[:1], (a,))
+        checkpoint(2, (a,), a, a_events[:1])
+        assert api("/reservations", {"key": first, "quantity": 6})["id"] == a[0]
+        b = (api("/reservations", {"key": second, "quantity": 2}, status=201)["id"], second, 2)
+        _, links = overview(0, a, b)
+        a_url, b_url = links[first], links[second]
+        a_doc = see(a_url, a, a_events[:1])
+        see(b_url, b, b_events)
+        return_to_list(a_doc, (a, b))
+        stale_a = cancellation(a_doc)  # Capture before changes to both key and balance.
+        checkpoint(0, (a, b), a, a_events[:1])
+        for booking, events in ((a, a_events[:1]), (b, b_events)):
+            post = web.exchange(*creation(web.get(web.origin), booking[1], booking[2]))
+            checkpoint(0, (a, b), booking, events)
+            result_booking(web.result(post), booking, events, (a, b))
+        # Insufficient-stock input can be unavailable in a stock-aware select.
+        refused_post = web.exchange(*creation(web.get(web.origin), pending, 3, invalid=True))
+        stock_and_list(0, a, b)
+        refused = web.result(refused_post)
+        feedback(refused, "error")
+        lookup(pending, 404)
+        # Use conflict recovery too: the API-created booking can still replay at zero.
+        replay = web.exchange(*creation(refused, second, 2))
+        checkpoint(0, (a, b), b, b_events)
+        result_booking(web.result(replay), b, b_events, (a, b))
+
+        api(route(a[0]) + "/release", {"key": first, "quantity": 4})
+        api(route(a[0]) + "/extend", {"key": first, "quantity": 1})
+        api(route(a[0]) + "/transfer", {"from_key": first, "to_key": moved})
+        a = (a[0], moved, 3)
+        _, links = overview(3, a, b)
+        see(a_url, a, a_events)
+        see(links[moved], a, a_events)  # Identity, not the spelling of a canonical URL.
+        assert lookup(first) == lookup(moved)
+        wrong = web.exchange(*creation(web.get(web.origin), moved, 3))  # Affordable, but not the original quantity.
+        checkpoint(3, (a, b), a, a_events)
+        feedback(web.result(wrong), "error")
+        for alias in (first, moved):
+            replay = web.exchange(*creation(web.get(web.origin), alias, 6))
+            checkpoint(3, (a, b), a, a_events)
+            result_booking(web.result(replay), a, a_events, (a, b))
+            checkpoint(3, (a, b), a, a_events)
+
+        final_a = a_events + [("cancel", moved, 3)]
+        a_form = stale_a
+        post = web.exchange(*a_form)  # No competing DELETE to hide a stale-form defect.
+        if web.json_get("/stock", 200)["remaining"] == 3:
+            # A refused stale form must not change anything. A fresh form must work.
+            checkpoint(3, (a, b), a, a_events)
+            refused = web.result(post)
+            feedback(refused, "error")
+            checkpoint(3, (a, b), a, a_events)
+            if refused[2].marked("cancel"):
+                a_form = cancellation(refused)
+            else:
+                links = refused[2].marked("open")
+                retry_url = (web.link(refused, web_one(links, "open")) if links else
+                             return_to_list(refused, (a, b))[moved])
+                a_form = cancellation(see(retry_url, a, a_events))
+            checkpoint(3, (a, b), a, a_events)
+            post = web.exchange(*a_form)
+        checkpoint(6, (b,), a, final_a, cancelled=True)
+        result_booking(web.result(post), a, final_a, (b,), bookmark=a_url, cancelled=True)
+        cancelled = see(a_url, a, final_a, cancelled=True)
+        return_to_list(cancelled, (b,))
+        checkpoint(6, (b,), a, final_a, cancelled=True)
+        again = web.exchange(*a_form)
+        checkpoint(6, (b,), a, final_a, cancelled=True)
+        duplicate = web.result(again)
+        if duplicate[2].marked("error"):
+            feedback(duplicate, "error")
+        else:
+            result_booking(duplicate, a, final_a, (b,), bookmark=a_url, cancelled=True)
+        assert lookup(first, 410) == lookup(moved, 410)
+        committed(b, b_events)
+        overview(6, b)
+        committed(a, final_a, cancelled=True)
+        saved.write_text(json.dumps([a[0], b[0], a_url, b_url]))
+        return
+
+    a_id, b_id, a_url, b_url = json.loads(saved.read_text())
+    a, b = (a_id, moved, 3), (b_id, second, 2)
+    final_a = a_events + [("cancel", moved, 3)]
+    # Read committed data on both surfaces before any retry (including cancelled history).
+    _, links = overview(6, b)
+    see(a_url, a, final_a, cancelled=True)
+    see(b_url, b, b_events)
+    see(links[second], b, b_events)
+    committed(a, final_a, cancelled=True)
+    committed(b, b_events)
+    assert lookup(first, 410) == lookup(moved, 410)
+    for alias in (first, moved):
+        refused = web.exchange(*creation(web.get(web.origin), alias, 6))  # Even now that the original quantity is affordable.
+        checkpoint(6, (b,), a, final_a, cancelled=True)
+        feedback(web.result(refused), "error")
+    checkpoint(6, (b,), a, final_a, cancelled=True)
+    assert api(route(a_id), method="DELETE") == {"id": a_id, "key": moved, "quantity": 3, "status": "cancelled"}
+    replay = web.exchange(*creation(web.get(web.origin), second, 2))
+    checkpoint(6, (b,), b, b_events)
+    result_booking(web.result(replay), b, b_events, (b,))
+
+    # A previously refused key can bind, but concurrent cross-surface retries debit once.
+    same_form = creation(web.get(web.origin), pending, 3)
+    post, (status, receipt) = simultaneous(lambda: web.exchange(*same_form), lambda: reserve(pending, 3))
+    assert status in (200, 201), (status, receipt)
+    c, c_events = (receipt["id"], pending, 3), [("create", pending, 3)]
+    checkpoint(3, (b, c), c, c_events)
+    result_booking(web.result(post), c, c_events, (b, c))
+    overview(3, b, c)
+    committed(c, c_events)
+
+    # A per-key lock alone is insufficient: unrelated debits compete for the last units.
+    last_form = creation(web.get(web.origin), rival, 3)
+    withdrawal_key = "last units via JSON"
+    post, (status, withdrawal) = simultaneous(
+        lambda: web.exchange(*last_form),
+        lambda: request("/stock/withdraw", {"key": withdrawal_key, "quantity": 3}, skip_body_for=(409,)))
+    active = (b, c)
+    if status == 200:
+        assert project(withdrawal, "key", "withdrawn", "remaining") == (withdrawal_key, 3, 0), withdrawal
+        lookup(rival, 404)
+        stock_and_list(0, *active)
+        feedback(web.result(post), "error")
+        lookup(rival, 404)
+    else:
+        assert status == 409, status
+        d = (lookup(rival)["id"], rival, 3)
+        d_events = [("create", rival, 3)]
+        active += (d,)
+        checkpoint(0, active, d, d_events)
+        result_booking(web.result(post), d, d_events, active)
+        committed(d, d_events)
+    overview(0, *active)
+    committed(c, c_events)
+
+    # Use the interval of the actual detail GET (not the redirect chain or history GET).
+    cancel_b = cancellation(see(b_url, b, b_events))
+    post, read = simultaneous(lambda: web.exchange(*cancel_b), lambda: web.get(b_url))
+    final_b = b_events + [("cancel", second, 2)]
+    seen = details(read, inline_only=True)
+    allowed = []
+    for possible, in_order in ((expected(b, b_events), read[3][0] <= post[4][1]),
+                               (expected(b, final_b, True), read[3][1] >= post[4][0])):
+        if in_order:
+            allowed.append(possible if seen[2] is not None else (*possible[:2], None))
+    assert seen in allowed, (seen, allowed)
+    remaining = active[1:]
+    checkpoint(2, remaining, b, final_b, cancelled=True)
+    result_booking(web.result(post), b, final_b, remaining, bookmark=b_url, cancelled=True)
+    see(b_url, b, final_b, cancelled=True)
+    overview(2, *remaining)
+    committed(b, final_b, cancelled=True)
+    committed(a, final_a, cancelled=True)
+    committed(c, c_events)
+
+
 def check(case, phase):
     for _ in range(50):
         try:
@@ -1911,6 +2506,9 @@ def check(case, phase):
         return
     if case == "history":
         check_history(phase, saved)
+        return
+    if case == "web":
+        check_web(phase, saved)
         return
     if phase == "before":
         assert request("/stock") == (200, {"remaining": 5})
