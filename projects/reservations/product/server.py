@@ -199,7 +199,7 @@ class ReservationStore:
     def _set_stock(conn: sqlite3.Connection, remaining: int) -> None:
         conn.execute("UPDATE inventory SET remaining = ? WHERE id = 1", (_stored_units(remaining),))
 
-    def restock(self, key: str, quantity: Decimal) -> tuple[HTTPStatus, dict[str, str | int]]:
+    def restock(self, key: str, quantity: int | Decimal) -> tuple[HTTPStatus, dict[str, str | int]]:
         # Compare exact decoded string values, including escaped surrogates.
         encoded_key = key.encode("utf-8", errors="surrogatepass")
         with self._connect() as conn:
@@ -225,7 +225,7 @@ class ReservationStore:
 
             return HTTPStatus.OK, {"key": key, "added": added, "remaining": remaining}
 
-    def withdraw(self, key: str, quantity: Decimal) -> tuple[HTTPStatus, dict[str, str | int]]:
+    def withdraw(self, key: str, quantity: int | Decimal) -> tuple[HTTPStatus, dict[str, str | int]]:
         encoded_key = key.encode("utf-8", errors="surrogatepass")
         with closing(self._connect()) as conn, conn:
             # Serialize replay checks and commit the receipt with the stock debit.
@@ -588,7 +588,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _read_booking_form(self) -> tuple[str, str]:
+    def _read_booking_form(self, *names: str) -> tuple[str, ...]:
         if self.headers.get_content_type() != "application/x-www-form-urlencoded":
             raise ValueError
         length = int(self.headers.get("Content-Length", "0"))
@@ -599,24 +599,33 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError
         fields = parse_qs(raw.decode("ascii"), keep_blank_values=True, strict_parsing=True,
                           encoding="utf-8", errors="strict")
-        key, = fields.get("key", [])
-        quantity, = fields.get("quantity", [])
-        return key, quantity
+        values = []
+        for name in names:
+            value, = fields.get(name, [])
+            values.append(value)
+        return tuple(values)
+
+    @staticmethod
+    def _form_quantity(value: str) -> int:
+        if not value.isascii() or not value.isdecimal():
+            raise ValueError
+        quantity = int(value)
+        if quantity <= 0:
+            raise ValueError
+        return quantity
 
     def _create_booking(self) -> None:
         try:
-            key, submitted_quantity = self._read_booking_form()
+            key, submitted_quantity = self._read_booking_form("key", "quantity")
         except (ValueError, OverflowError):
             self._see_other("/?error=form")
             return
         if not _creation_key(key):
             self._see_other("/?error=key")
             return
-        if not submitted_quantity.isascii() or not submitted_quantity.isdecimal():
-            self._see_other("/?error=quantity")
-            return
-        quantity = int(submitted_quantity)
-        if quantity == 0:
+        try:
+            quantity = self._form_quantity(submitted_quantity)
+        except ValueError:
             self._see_other("/?error=quantity")
             return
 
@@ -627,6 +636,44 @@ class Handler(BaseHTTPRequestHandler):
             return
         result = "created" if status == HTTPStatus.CREATED else "replayed"
         self._see_other(web.booking_url(reservation_id) + "?result=" + result)
+
+    def _manage_booking_or_stock(self, action: str, identifier: str | None = None) -> None:
+        target = web.OPERATOR if identifier is None else web.booking_url(identifier)
+        status, reply = self._apply_management_form(action, identifier)
+        self._see_other(target + web.management_result(status, action, reply))
+
+    def _apply_management_form(
+        self, action: str, identifier: str | None
+    ) -> tuple[HTTPStatus, dict[str, str | int]]:
+        # Validate the native submission before calling the same transactional
+        # operations as the JSON API. Never reconstruct a transfer's source here.
+        names = ("source", "to_key") if action == "transfer" else ("key", "quantity")
+        try:
+            key, value = self._read_booking_form(*names)
+        except (ValueError, OverflowError):
+            return HTTPStatus.BAD_REQUEST, {"error": "invalid form"}
+
+        if identifier is not None and action == "transfer":
+            try:
+                source = web.decode_source(key)
+            except ValueError:
+                return HTTPStatus.BAD_REQUEST, {"error": "invalid key"}
+            if not (_creation_key(source) and _creation_key(value)):
+                return HTTPStatus.BAD_REQUEST, {"error": "invalid key"}
+            return store().transfer(identifier, source, value)
+
+        if not _creation_key(key):
+            return HTTPStatus.BAD_REQUEST, {"error": "invalid key"}
+        try:
+            quantity = self._form_quantity(value)
+        except ValueError:
+            return HTTPStatus.BAD_REQUEST, {"error": "invalid quantity"}
+        shared = store()
+        if identifier is None:
+            stock_operation = {"restock": shared.restock, "withdraw": shared.withdraw}[action]
+            return stock_operation(key, quantity)
+        booking_operation = {"release": shared.release, "extend": shared.extend}[action]
+        return booking_operation(identifier, key, quantity)
 
     @staticmethod
     def _reject_non_json_number(token: str) -> None:
@@ -665,6 +712,9 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         if path == "/":
             self._send_html(HTTPStatus.OK, web.overview(*store().booking_overview(), query=url.query))
+            return
+        if path == web.OPERATOR:
+            self._send_html(HTTPStatus.OK, web.operator(store().get_stock(), query=url.query))
             return
         booking_id = web.booking_id(path)
         if booking_id is not None:
@@ -712,6 +762,14 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._see_other(web.booking_url(booking_id) + "?result=cancelled")
                 return
+        base, _, action = path.rpartition("/")
+        if base == web.OPERATOR and action in web.STOCK_ACTIONS:
+            self._manage_booking_or_stock(action)
+            return
+        if action in web.BOOKING_ACTIONS and (booking_id := web.booking_id(base)) is not None:
+            self._manage_booking_or_stock(action, booking_id)
+            return
+
         restock = path == "/stock/restock"
         withdraw = path == "/stock/withdraw"
         by_key = path == "/reservations/by-key"

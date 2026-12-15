@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import json
+from base64 import b64decode, b64encode
 from html import escape
+from http import HTTPStatus
 from urllib.parse import quote, unquote
 
 BOOKINGS = "/bookings"
+OPERATOR = "/operator"
+BOOKING_ACTIONS = ("release", "extend", "transfer")
+STOCK_ACTIONS = ("restock", "withdraw")
 
 
 def booking_id(path: str) -> str | None:
@@ -19,6 +24,16 @@ def booking_id(path: str) -> str | None:
 
 def booking_url(identifier: str) -> str:
     return BOOKINGS + "/" + quote(identifier, safe="")
+
+
+def _source_value(key: str) -> str:
+    # Form submission can normalize line breaks and HTML cannot carry NUL
+    # literally. Use ASCII to carry the exact source from the rendered snapshot.
+    return b64encode(key.encode("utf-8")).decode("ascii")
+
+
+def decode_source(value: str) -> str:
+    return b64decode(value, validate=True).decode("utf-8")
 
 
 def _page(title: str, content: str) -> str:
@@ -42,7 +57,7 @@ def _page(title: str, content: str) -> str:
     input, button {{ font: inherit; padding: .5rem .75rem; border-radius: .3rem; }}
     input {{ display: block; width: 100%; max-width: 26rem; border: 1px solid #637789; }}
     button {{ border: 1px solid transparent; background: #075985; color: #fff; cursor: pointer; }}
-    form[data-booking="create"] button {{ margin-top: 1rem; }}
+    form button {{ margin-top: 1rem; }}
     :focus-visible {{ outline: 3px solid #936000; outline-offset: 3px; }}
     .error {{ color: #8b1e15; font-weight: 650; }}
     .facts {{ margin: 0; }}
@@ -94,6 +109,14 @@ def creation_refusal_url(reason: str) -> str:
     return "/?error=" + code.get(reason, "creation")
 
 
+def _availability(available: int) -> str:
+    return f'<p><strong data-booking="available">{available}</strong> units available</p>'
+
+
+def _operator_link() -> str:
+    return f'<a href="{OPERATOR}" data-booking="operator">Manage available stock</a>'
+
+
 def overview(available, bookings, *, query: str) -> str:
     rows = []
     for booking in bookings:
@@ -106,7 +129,8 @@ def overview(available, bookings, *, query: str) -> str:
     error = _ERROR_MESSAGES.get(query)
     refusal = f'<p class="error" data-booking="error" role="alert">{escape(error)}</p>' if error else ""
     return _page("Book inventory", f'''
-    <p><strong data-booking="available">{available}</strong> units available</p>
+    {_availability(available)}
+    <p>{_operator_link()}</p>
     <section>
       <h2>Create a booking</h2>
       <p id="retry-help">Choose a key you can keep. To retry a booking, use the same key and original quantity.</p>
@@ -163,6 +187,7 @@ def detail(booking, history, *, query: str) -> str:
     notice = f'<p data-booking="notice">{escape(message)}</p>' if message else ""
     return _page("Booking details", f'''
     {notice}
+    {_management_feedback(query, BOOKING_ACTIONS)}
     <section data-booking="details">
       <h2>Booking facts</h2>
       <dl class="facts">
@@ -176,9 +201,110 @@ def detail(booking, history, *, query: str) -> str:
     <section data-booking="history">
       <h2>Booking history</h2>
       {timeline}
-    </section>''')
+    </section>
+    {"" if cancelled else _booking_actions(booking)}''')
 
 
 def not_found() -> str:
     return _page("Booking not found", '''
     <p class="error" data-booking="error">No booking matches this link. Return to Inventory bookings to find an active booking.</p>''')
+
+
+_QUANTITY_ACTIONS = {
+    "release": ("Release part of this booking", "Units to return", "Release units"),
+    "extend": ("Top up this booking", "Units to add to this booking", "Top up booking"),
+    "restock": ("Restock", "Units to add to available stock", "Restock units"),
+    "withdraw": ("Withdraw stock", "Available units to remove", "Withdraw units"),
+}
+
+# Map store refusals to fixed feedback codes; don't put submitted values in URLs.
+_REFUSALS = {
+    "invalid form": ("form", "Submit each required field once using the form below."),
+    "invalid key": ("key", "Enter a nonempty key. For a transfer, reopen the booking if the source is missing."),
+    "invalid quantity": ("quantity", "Enter a whole number greater than zero."),
+    "insufficient stock": ("stock", "There are not enough units available. Try a smaller amount, or restock and retry with the same request key and quantity."),
+    "conflicting payload": ("conflict", "That request key was already used with a different quantity. Use the original quantity to retry, or choose a new key for a new request."),
+    "release must leave a positive quantity": ("release", "A partial release must leave at least one unit in the booking. Enter a smaller amount, or cancel the booking to return all its units."),
+    "destination already bound": ("destination", "That destination key is already bound to a booking. Use a new destination key for a new transfer."),
+    "source is not current": ("source", "The booking's current key has changed. Review the current key below before submitting a new transfer."),
+    "cancelled": ("cancelled", "This booking is cancelled and can no longer be changed."),
+}
+_DEFAULT_REFUSAL = ("failed", "The request could not be completed. Check the form and try again.")
+_MANAGEMENT_ERRORS = dict([*_REFUSALS.values(), _DEFAULT_REFUSAL])
+_MANAGEMENT_NOTICES = {
+    "release": "Partial release accepted. The current booking is shown below.",
+    "extend": "Top-up accepted. The current booking is shown below.",
+    "transfer": "Key transfer accepted. The current booking is shown below.",
+    "restock": "Restock accepted. The count below shows current availability.",
+    "withdraw": "Withdrawal accepted. The count below shows current availability.",
+}
+
+
+def management_result(status: HTTPStatus, operation: str, reply: dict[str, str | int]) -> str:
+    if status == HTTPStatus.OK:
+        return "?result=" + operation
+    if status == HTTPStatus.NOT_FOUND:
+        return ""  # The booking URL already shows the unknown-booking outcome.
+    code, _ = _REFUSALS.get(str(reply["error"]), _DEFAULT_REFUSAL)
+    return "?error=" + code
+
+
+def _management_feedback(query: str, operations: tuple[str, ...]) -> str:
+    name, _, value = query.partition("=")
+    if name == "error" and (message := _MANAGEMENT_ERRORS.get(value)):
+        return f'<p class="error" data-booking="error" role="alert">{escape(message)}</p>'
+    if name == "result" and value in operations:
+        return f'<p data-booking="notice" role="status">{_MANAGEMENT_NOTICES[value]}</p>'
+    return ""
+
+
+def _quantity_form(url: str, action: str) -> str:
+    title, quantity_label, button = _QUANTITY_ACTIONS[action]
+    return f'''
+    <section>
+      <h2>{title}</h2>
+      <form method="post" action="{escape(url)}/{action}" data-booking="{action}">
+        <label for="{action}-key">Request key</label>
+        <input id="{action}-key" name="key" data-booking="key" type="text"
+               required spellcheck="false" autocapitalize="none" aria-describedby="request-help">
+        <label for="{action}-quantity">{quantity_label}</label>
+        <input id="{action}-quantity" name="quantity" data-booking="quantity" type="text"
+               required inputmode="numeric" pattern="[0-9]+">
+        <button type="submit">{button}</button>
+      </form>
+    </section>'''
+
+
+_REQUEST_HELP = '''<p id="request-help">Choose a new request key for each new request.
+  To retry without applying it twice, use the same action, request key and quantity.</p>'''
+
+
+def operator(available: int, *, query: str) -> str:
+    return _page("Manage available stock", f'''
+    {_management_feedback(query, STOCK_ACTIONS)}
+    {_availability(available)}
+    <p>Restocking and withdrawing change only available units, not units held in bookings.</p>
+    {_REQUEST_HELP}
+    {_quantity_form(OPERATOR, "restock")}
+    {_quantity_form(OPERATOR, "withdraw")}''')
+
+
+def _booking_actions(booking) -> str:
+    url = booking_url(booking["id"])
+    return f'''
+    <h2>Manage this booking</h2>
+    {_REQUEST_HELP}
+    <p>{_operator_link()} if you need more units for a top-up.</p>
+    {_quantity_form(url, "release")}
+    {_quantity_form(url, "extend")}
+    <section>
+      <h2>Transfer the booking key</h2>
+      <p>This changes the current key shown above. The old key stays bound to this booking.</p>
+      <form method="post" action="{escape(url)}/transfer" data-booking="transfer">
+        <input name="source" type="hidden" value="{_source_value(booking['key'])}">
+        <label for="transfer-key">New booking key</label>
+        <input id="transfer-key" name="to_key" data-booking="to-key" type="text"
+               required spellcheck="false" autocapitalize="none">
+        <button type="submit">Transfer key</button>
+      </form>
+    </section>'''
