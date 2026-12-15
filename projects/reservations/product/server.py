@@ -12,7 +12,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
+
+import booking_web as web
 
 DB_PATH = Path("/data/reservations.sqlite3")
 HOST = "127.0.0.1"
@@ -281,36 +283,61 @@ class ReservationStore:
                 return HTTPStatus.GONE, {"error": "cancelled"}
             return HTTPStatus.OK, {"id": row["id"], "key": row["key"], "quantity": row["quantity"]}
 
+    @staticmethod
+    def _active_rows(conn: sqlite3.Connection) -> list[dict[str, str | int]]:
+        # Read reservation rows directly: historical aliases are not extra bookings.
+        rows = conn.execute(
+            "SELECT reservation_id AS id, COALESCE(current_key, reservation_key) AS key, "
+            "current_quantity AS quantity FROM reservations WHERE cancelled = 0"
+        )
+        return [dict(row, quantity=int(row["quantity"])) for row in rows]
+
     def list_reservations(self) -> list[dict[str, str | int]]:
         with closing(self._connect()) as conn:
-            # One SELECT reads a committed snapshot directly from reservation rows,
-            # so historical key bindings cannot produce duplicate entries.
-            rows = conn.execute(
-                "SELECT reservation_id AS id, COALESCE(current_key, reservation_key) AS key, "
-                "current_quantity AS quantity FROM reservations WHERE cancelled = 0"
-            )
-            return [dict(row, quantity=int(row["quantity"])) for row in rows]
+            return self._active_rows(conn)
+
+    def booking_overview(self) -> tuple[int, list[dict[str, str | int]]]:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN")
+            return self._stock(conn), self._active_rows(conn)
+
+    @staticmethod
+    def _history(
+        conn: sqlite3.Connection, reservation_id: str
+    ) -> list[dict[str, str | int]] | None:
+        # Distinguish an unknown id from a legacy booking without events.
+        rows = conn.execute(
+            "SELECT h.operation, h.key, h.quantity FROM reservations AS r "
+            "LEFT JOIN reservation_history AS h ON h.reservation_id = r.reservation_id "
+            "WHERE r.reservation_id = ? ORDER BY h.sequence",
+            (reservation_id,),
+        )
+        first = rows.fetchone()
+        if first is None:
+            return None
+        if first["operation"] is None:
+            return []
+        entries = [dict(first, quantity=int(first["quantity"]))]
+        entries.extend(dict(row, quantity=int(row["quantity"])) for row in rows)
+        return entries
 
     def get_history(
         self, reservation_id: str
     ) -> tuple[HTTPStatus, list[dict[str, str | int]] | dict[str, str]]:
         with closing(self._connect()) as conn:
-            # One snapshot distinguishes an unknown id from a legacy reservation
-            # with no events. Cancelled rows are intentionally included.
-            rows = conn.execute(
-                "SELECT h.operation, h.key, h.quantity FROM reservations AS r "
-                "LEFT JOIN reservation_history AS h ON h.reservation_id = r.reservation_id "
-                "WHERE r.reservation_id = ? ORDER BY h.sequence",
-                (reservation_id,),
-            )
-            first = rows.fetchone()
-            if first is None:
+            entries = self._history(conn, reservation_id)
+            if entries is None:
                 return HTTPStatus.NOT_FOUND, {"error": "not found"}
-            if first["operation"] is None:
-                return HTTPStatus.OK, []
-            entries = [dict(first, quantity=int(first["quantity"]))]
-            entries.extend(dict(row, quantity=int(row["quantity"])) for row in rows)
             return HTTPStatus.OK, entries
+
+    def booking_detail(self, reservation_id: str) -> tuple[dict[str, Any], list[dict[str, str | int]]] | None:
+        with closing(self._connect()) as conn, conn:
+            # Both the live facts and their history must come from one snapshot.
+            conn.execute("BEGIN")
+            row = self._lookup(conn, reservation_id)
+            if row is None:
+                return None
+            return row, self._history(conn, reservation_id) or []
 
     @staticmethod
     def _record_history(
@@ -544,6 +571,63 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_html(self, status: HTTPStatus, page: str) -> None:
+        body = page.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _see_other(self, location: str) -> None:
+        # The mutation has finished; the browser's result and refresh use GET.
+        self.send_response(HTTPStatus.SEE_OTHER)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _read_booking_form(self) -> tuple[str, str]:
+        if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            raise ValueError
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            raise ValueError
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise ValueError
+        fields = parse_qs(raw.decode("ascii"), keep_blank_values=True, strict_parsing=True,
+                          encoding="utf-8", errors="strict")
+        key, = fields.get("key", [])
+        quantity, = fields.get("quantity", [])
+        return key, quantity
+
+    def _create_booking(self) -> None:
+        try:
+            key, submitted_quantity = self._read_booking_form()
+        except (ValueError, OverflowError):
+            self._see_other("/?error=form")
+            return
+        if not _creation_key(key):
+            self._see_other("/?error=key")
+            return
+        if not submitted_quantity.isascii() or not submitted_quantity.isdecimal():
+            self._see_other("/?error=quantity")
+            return
+        quantity = int(submitted_quantity)
+        if quantity == 0:
+            self._see_other("/?error=quantity")
+            return
+
+        try:
+            status, reservation_id = store().reserve(key, quantity)
+        except ValueError as error:
+            self._see_other(web.creation_refusal_url(str(error)))
+            return
+        result = "created" if status == HTTPStatus.CREATED else "replayed"
+        self._see_other(web.booking_url(reservation_id) + "?result=" + result)
+
     @staticmethod
     def _reject_non_json_number(token: str) -> None:
         raise ValueError(f"invalid JSON number: {token}")
@@ -577,7 +661,19 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def do_GET(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
+        url = urlparse(self.path)
+        path = url.path
+        if path == "/":
+            self._send_html(HTTPStatus.OK, web.overview(*store().booking_overview(), query=url.query))
+            return
+        booking_id = web.booking_id(path)
+        if booking_id is not None:
+            snapshot = store().booking_detail(booking_id)
+            if snapshot is None:
+                self._send_html(HTTPStatus.NOT_FOUND, web.not_found())
+            else:
+                self._send_html(HTTPStatus.OK, web.detail(*snapshot, query=url.query))
+            return
         if path == "/stock":
             self._send_json(HTTPStatus.OK, {"remaining": store().get_stock()})
             return
@@ -604,6 +700,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
+        if path == web.BOOKINGS:
+            self._create_booking()
+            return
+        if path.endswith("/cancel"):
+            booking_id = web.booking_id(path.removesuffix("/cancel"))
+            if booking_id is not None:
+                status, _ = store().cancel(booking_id)
+                if status == HTTPStatus.NOT_FOUND:
+                    self._see_other(web.booking_url(booking_id))
+                else:
+                    self._see_other(web.booking_url(booking_id) + "?result=cancelled")
+                return
         restock = path == "/stock/restock"
         withdraw = path == "/stock/withdraw"
         by_key = path == "/reservations/by-key"
