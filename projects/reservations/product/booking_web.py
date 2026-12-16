@@ -9,6 +9,7 @@ from urllib.parse import quote, unquote
 
 BOOKINGS = "/bookings"
 OPERATOR = "/operator"
+CATALOG = "/resources"
 BOOKING_ACTIONS = ("release", "extend", "transfer")
 STOCK_ACTIONS = ("restock", "withdraw")
 
@@ -24,6 +25,19 @@ def booking_id(path: str) -> str | None:
 
 def booking_url(identifier: str) -> str:
     return BOOKINGS + "/" + quote(identifier, safe="")
+
+
+def resource_id(path: str) -> str | None:
+    prefix = CATALOG + "/"
+    if path.startswith(prefix):
+        segment = path[len(prefix):]
+        if len(segment) == 32 and all(c in "0123456789abcdef" for c in segment):
+            return segment
+    return None
+
+
+def resource_url(identifier: str) -> str:
+    return CATALOG + "/" + quote(identifier, safe="")
 
 
 def _source_value(key: str) -> str:
@@ -84,13 +98,17 @@ def _attribute(value: str) -> str:
     return escape(value).replace("\r", "&#13;")
 
 
-def _key(value: str) -> str:
-    # Make edge whitespace and control characters unambiguous in the visible key.
-    # In HTML attributes a NUL cannot round-trip; for such keys show JSON notation.
+def _text_fact(hook: str, value: str) -> str:
+    # Show edge whitespace and controls unambiguously. HTML attributes cannot
+    # round-trip NUL, so for strings containing it only show the JSON notation.
     printable = value.isprintable()
     shown = value if printable and value == value.strip() else json.dumps(value, ensure_ascii=not printable)
     semantic = f' data-booking-value="{_attribute(value)}"' if "\0" not in value else ""
-    return f'<bdi data-booking="key"{semantic}>{escape(shown)}</bdi>'
+    return f'<bdi data-booking="{hook}"{semantic}>{escape(shown)}</bdi>'
+
+
+def _key(value: str) -> str:
+    return _text_fact("key", value)
 
 
 _ERROR_MESSAGES = {
@@ -98,15 +116,18 @@ _ERROR_MESSAGES = {
     "error=key": "Enter a booking key.",
     "error=quantity": "Enter a whole number greater than zero for the quantity.",
     "error=cancelled": "That key belongs to a cancelled booking. Use a new key to make a new booking.",
-    "error=conflict": "That key is already bound. To retry, enter the original quantity, or use a new key.",
+    "error=conflict": (
+        "That key is already bound. To retry, use the original quantity and, if choosing a resource, "
+        "the original resource. For a new booking, use a new key."
+    ),
     "error=stock": "There are not enough units available. Try a smaller quantity or retry when more units are available.",
     "error=creation": "The booking could not be created. Check your key and quantity and try again.",
 }
 
 
-def creation_refusal_url(reason: str) -> str:
+def creation_refusal(reason: str) -> str:
     code = {"cancelled": "cancelled", "conflicting payload": "conflict", "insufficient stock": "stock"}
-    return "/?error=" + code.get(reason, "creation")
+    return "?error=" + code.get(reason, "creation")
 
 
 def _availability(available: int) -> str:
@@ -117,7 +138,11 @@ def _operator_link() -> str:
     return f'<a href="{OPERATOR}" data-booking="operator">Manage available stock</a>'
 
 
-def overview(available, bookings, *, query: str) -> str:
+def _catalog_link() -> str:
+    return f'<a href="{CATALOG}" data-booking="catalog">Resource catalog</a>'
+
+
+def _listing(bookings, *, title: str = "Active bookings") -> str:
     rows = []
     for booking in bookings:
         url = escape(booking_url(booking["id"]))
@@ -126,16 +151,23 @@ def overview(available, bookings, *, query: str) -> str:
           · <span data-booking="quantity">{booking['quantity']}</span> held
         </li>''')
     listing = "<ul>" + "\n".join(rows) + "</ul>" if rows else "<p>No active bookings yet.</p>"
-    error = _ERROR_MESSAGES.get(query)
-    refusal = f'<p class="error" data-booking="error" role="alert">{escape(error)}</p>' if error else ""
-    return _page("Book inventory", f'''
-    {_availability(available)}
-    <p>{_operator_link()}</p>
+    return f'''<section data-booking="list">
+      <h2>{title}</h2>
+      {listing}
+    </section>'''
+
+
+def _error(message: str | None) -> str:
+    return f'<p class="error" data-booking="error" role="alert">{escape(message)}</p>' if message else ""
+
+
+def _create_form(url: str, title: str, query: str) -> str:
+    return f'''
     <section>
-      <h2>Create a booking</h2>
+      <h2>{title}</h2>
       <p id="retry-help">Choose a key you can keep. To retry a booking, use the same key and original quantity.</p>
-      {refusal}
-      <form method="post" action="{BOOKINGS}" data-booking="create">
+      {_error(_ERROR_MESSAGES.get(query))}
+      <form method="post" action="{escape(url)}" data-booking="create">
         <label for="create-key">Booking key</label>
         <input id="create-key" name="key" data-booking="key" type="text"
                required spellcheck="false" autocapitalize="none" aria-describedby="retry-help">
@@ -144,11 +176,69 @@ def overview(available, bookings, *, query: str) -> str:
                required inputmode="numeric" pattern="[0-9]+">
         <button type="submit">Create booking</button>
       </form>
-    </section>
-    <section data-booking="list">
-      <h2>Active bookings</h2>
+    </section>'''
+
+
+def overview(available, bookings, *, query: str) -> str:
+    return _page("Book inventory", f'''
+    <h2>Default inventory</h2>
+    {_availability(available)}
+    <p>{_operator_link()} · {_catalog_link()}</p>
+    {_create_form(BOOKINGS, "Create a booking from default inventory", query)}
+    {_listing(bookings, title="All active bookings")}''')
+
+
+def catalog(resources, *, query: str) -> str:
+    rows = []
+    for resource in resources:
+        url = resource_url(resource["resource_id"])
+        name = _text_fact("resource-name", resource["name"])
+        rows.append(f'''<li data-booking="resource-row">
+          <a href="{url}" data-booking="resource-open">{name}</a>
+        </li>''')
+    listing = "<ul>" + "\n".join(rows) + "</ul>" if rows else "<p>No named resources yet.</p>"
+    message = {
+        "error=form": "Submit one name and one capacity using the form.",
+        "error=name": "Enter a name that is not blank.",
+        "error=capacity": "Enter a whole number of units, zero or greater.",
+    }.get(query)
+    return _page("Resource catalog", f'''
+    <p>Each named resource has its own inventory, separate from the default inventory.</p>
+    <section data-booking="catalog">
+      <h2>Named resources</h2>
       {listing}
+    </section>
+    <section>
+      <h2>Add a resource</h2>
+      {_error(message)}
+      <form method="post" action="{CATALOG}" data-booking="add-resource">
+        <label for="resource-name">Resource name</label>
+        <input id="resource-name" name="name" type="text" data-booking="resource-name" required>
+        <label for="capacity">Capacity in units</label>
+        <input id="capacity" name="capacity" type="text" data-booking="capacity"
+               inputmode="numeric" pattern="[0-9]+" required>
+        <button type="submit">Add resource</button>
+      </form>
     </section>''')
+
+
+def resource_detail(identifier: str, name: str, available: int, bookings, *, query: str) -> str:
+    notice = '<p data-booking="notice" role="status">Resource added.</p>' if query == "result=added" else ""
+    return _page("Resource details", f'''
+    <p>{_catalog_link()}</p>
+    {notice}
+    <section data-booking="resource-details">
+      <h2>{_text_fact("resource-name", name)}</h2>
+      {_availability(available)}
+      {_create_form(resource_url(identifier) + BOOKINGS, "Create a booking for this resource", query)}
+      {_listing(bookings)}
+    </section>''')
+
+
+def resource_not_found() -> str:
+    return _page("Resource not found", f'''
+    {_error("No resource matches this link. Choose a resource from the catalog to continue.")}
+    <p>{_catalog_link()}</p>''')
 
 
 _OPERATIONS = {
@@ -165,6 +255,12 @@ def detail(booking, history, *, query: str) -> str:
     cancelled = booking["cancelled"]
     status = "cancelled" if cancelled else "active"
     label = "Quantity refunded" if cancelled else "Quantity held"
+    if booking["resource_id"] is None:
+        resource = '<a href="/">Default inventory</a>'
+    else:
+        target = resource_url(booking["resource_id"])
+        name = _text_fact("resource-name", booking["resource_name"])
+        resource = f'<a href="{target}" data-booking="resource-open">{name}</a>'
     cancel = "" if cancelled else f'''
       <form method="post" action="{escape(booking_url(identifier))}/cancel" data-booking="cancel">
         <p>Cancelling returns all units held when the request is processed.</p>
@@ -192,6 +288,7 @@ def detail(booking, history, *, query: str) -> str:
       <h2>Booking facts</h2>
       <dl class="facts">
         <dt>Booking ID</dt><dd data-booking="id">{escape(identifier)}</dd>
+        <dt>Resource</dt><dd>{resource}</dd>
         <dt>Current key</dt><dd>{_key(booking['key'])}</dd>
         <dt>Status</dt><dd data-booking="status" data-booking-value="{status}">{status.capitalize()}</dd>
         <dt>{label}</dt><dd data-booking="quantity">{booking['quantity']}</dd>
@@ -222,7 +319,7 @@ _REFUSALS = {
     "invalid form": ("form", "Submit each required field once using the form below."),
     "invalid key": ("key", "Enter a nonempty key. For a transfer, reopen the booking if the source is missing."),
     "invalid quantity": ("quantity", "Enter a whole number greater than zero."),
-    "insufficient stock": ("stock", "There are not enough units available. Try a smaller amount, or restock and retry with the same request key and quantity."),
+    "insufficient stock": ("stock", "There are not enough units available. Try a smaller amount or retry when more units are available."),
     "conflicting payload": ("conflict", "That request key was already used with a different quantity. Use the original quantity to retry, or choose a new key for a new request."),
     "release must leave a positive quantity": ("release", "A partial release must leave at least one unit in the booking. Enter a smaller amount, or cancel the booking to return all its units."),
     "destination already bound": ("destination", "That destination key is already bound to a booking. Use a new destination key for a new transfer."),
@@ -283,7 +380,8 @@ def operator(available: int, *, query: str) -> str:
     return _page("Manage available stock", f'''
     {_management_feedback(query, STOCK_ACTIONS)}
     {_availability(available)}
-    <p>Restocking and withdrawing change only available units, not units held in bookings.</p>
+    <p>Restocking and withdrawing change only available units in the default inventory, not units held in bookings.</p>
+    <p>{_catalog_link()}</p>
     {_REQUEST_HELP}
     {_quantity_form(OPERATOR, "restock")}
     {_quantity_form(OPERATOR, "withdraw")}''')
@@ -291,10 +389,15 @@ def operator(available: int, *, query: str) -> str:
 
 def _booking_actions(booking) -> str:
     url = booking_url(booking["id"])
+    stock_help = (
+        f'<p>{_operator_link()} if you need more units for a top-up.</p>'
+        if booking["resource_id"] is None else
+        '<p>Top-ups use only this resource’s available units. Check the resource above for availability.</p>'
+    )
     return f'''
     <h2>Manage this booking</h2>
     {_REQUEST_HELP}
-    <p>{_operator_link()} if you need more units for a top-up.</p>
+    {stock_help}
     {_quantity_form(url, "release")}
     {_quantity_form(url, "extend")}
     <section>
