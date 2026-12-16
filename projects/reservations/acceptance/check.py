@@ -1,5 +1,6 @@
 """Black-box checks with the verifier's own persistent observations."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from email.message import Message
 from html.parser import HTMLParser
@@ -11,7 +12,7 @@ import sys
 from threading import Barrier
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urldefrag, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urldefrag, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener, urlopen
 from uuid import uuid4
 
@@ -2055,7 +2056,7 @@ class BookingHTTP:
             doc = self.get(self.link(doc, node))
         raise AssertionError(f"No {role} region: {doc[0]}")
 
-    def form(self, doc, form, values=None, *, invalid=False):
+    def form(self, doc, form, values=None, *, invalid=False, method="post", submitter=None):
         """Construct a submission from a small native-form subset, not a browser engine."""
         assert form.tag == "form", form.tag
         values = values or {}
@@ -2082,16 +2083,25 @@ class BookingHTTP:
         controls = [node for node in doc[2].nodes() if node.tag in {"input", "textarea", "select", "button"}
                     and belongs(node) and enabled(node)]
         submit = next((node for node in controls if node.tag in {"input", "button"}
-                       and kind(node) == "submit" and not node.hidden()), None)
-        assert submit is not None, (doc[0], "no native submit control")
-        button = submit.attrs
-        assert button.get("formmethod", form.attrs.get("method", "get")).lower() == "post"
+                       and (node is submitter if submitter is not None else
+                            kind(node) == "submit" or (method == "get" and kind(node) == "image"))
+                       and not node.hidden()), None)
+        assert submit is not None or (method == "get" and submitter is None and sum(
+            node.tag == "input" and kind(node) in {"text", "search", "url", "tel", "email",
+                                                    "password", "date", "month", "week",
+                                                    "time", "datetime-local", "number"}
+            for node in controls) <= 1), (
+            doc[0], "no native submit control")
+        button = submit.attrs if submit is not None else {}
+        assert button.get("formmethod", form.attrs.get("method", "get")).lower() == method
         enctype = button.get("formenctype", form.attrs.get("enctype", "")).lower()
         validate = not invalid and "novalidate" not in form.attrs and "formnovalidate" not in button
         inputs = {web_one([node for node in controls if node.attrs.get("data-booking") == role
                            and not node.hidden()], role): value for role, value in values.items()}
         assert all(node.attrs.get("name") and node.tag != "button" and "readonly" not in node.attrs
-                   and (node.tag != "input" or kind(node) in {"text", "search", "number", "password"})
+                   and (node.tag != "input" or kind(node) in ({"text", "search", "number", "password", "date"}
+                                                              if method == "get" else
+                                                              {"text", "search", "number", "password"}))
                    for node in inputs), (doc[0], values)
         fields = []
         for node in controls:
@@ -2117,6 +2127,10 @@ class BookingHTTP:
                     fields.extend((name, value) for value in selected)
                 continue
             control_type = kind(node)
+            if node is submit and control_type == "image":
+                prefix = name + "." if name else ""
+                fields.extend(((prefix + "x", "0"), (prefix + "y", "0")))
+                continue
             if node is submit:
                 value = attrs.get("value", "")
             elif node.tag == "button" or control_type in {"submit", "image", "reset", "button", "file"}:
@@ -2158,7 +2172,10 @@ class BookingHTTP:
             if name:
                 fields.append((name, value))
         action = button.get("formaction", form.attrs.get("action", ""))
-        return (self.target(doc, action) if action else doc[0]), fields, enctype
+        target = self.target(doc, action) if action else doc[0]
+        if method == "get":
+            return (urlunsplit(urlsplit(target)._replace(query=urlencode(fields))),)
+        return target, fields, enctype
 
 
 def web_one(nodes, role):
@@ -3234,6 +3251,570 @@ def check_resources(phase, saved):
     checkpoint()
 
 
+def check_dates(phase, saved):
+    web = BookingHTTP()
+    room, kit = "Studio Café", "Projector kit"
+    day, next_day = "2032-02-29", "2032-03-01"
+    capacities = {room: 4, kit: 3}
+    routes = ("home", "operator", "catalog", "resource-open", "list", "open")
+    records, receipts = [], []
+    stock = 5
+    cancelled = None
+
+    def api(path, payload=None, status=200, *, method=None, body=False):
+        actual, reply = request(path, payload, method=method, read_limit=None,
+                                skip_body_for=(status,) if status >= 400 and not body else ())
+        assert actual == status, (path, payload, actual, status, reply)
+        return reply
+
+    def path(record):
+        return "/reservations/" + quote(str(record["id"]), safe="")
+
+    def lookup(key, status=200):
+        return api("/reservations/by-key", {"key": key}, status, body=status == 410)
+
+    def facts(obj, *keys):
+        return [obj[key] for key in keys]
+
+    def active():
+        return [r for r in records if r["events"][-1][0] != "cancel"]
+
+    def balance(name, when):
+        return capacities[name] - sum(r["events"][-1][2] for r in active()
+                                      if (r["name"], r["date"]) == (name, when))
+
+    def business_state():
+        assert api("/stock")["remaining"] == stock
+        actual = [facts(row, "id", "key", "quantity") for row in api("/reservations")]
+        expected = [[r["id"], *r["events"][-1][1:]] for r in active()]
+        assert len(actual) == len(expected) and all(row in actual for row in expected), (actual, expected)
+        for r in records:
+            op, key, qty = r["events"][-1]
+            status = 410 if op == "cancel" else 200
+            reply = api(path(r), status=status, body=status == 410)
+            if status == 410:
+                assert reply["error"] == "cancelled", reply
+            else:
+                assert facts(reply, "id", "key", "quantity") == [r["id"], key, qty], reply
+            for alias in r["aliases"]:
+                assert lookup(alias, status) == reply, alias
+            history = [facts(event, "operation", "key", "quantity") for event in api(path(r) + "/history")]
+            assert history == r["events"], (history, r)
+
+    def is_day(value):
+        try:
+            return date.fromisoformat(value).isoformat() == value
+        except ValueError:
+            return False
+
+    def shown_date(node):
+        assert node.text().strip(), (node.attrs, "date/scope is not displayed")
+        return node.attrs.get("data-booking-value", node.attrs.get("datetime") if node.tag == "time"
+                              and "datetime" in node.attrs else node.text().strip().lower())
+
+    def date_fact(region, *, exclude=()):
+        dates = [n for n in region.marked("date") if n.tag not in {"input", "textarea", "select"}
+                 and not any(p in exclude for p in n.ancestors())]
+        if dates:
+            return shown_date(web_one(dates, "displayed date"))
+        return None
+
+    def section(doc, role):
+        return next((node for node in doc[2].marked(role) if node.tag != "a"), None)
+
+    def offered(start, goal, roles, *, required=True):
+        pending, seen = [start], set()  # An inline POST and a GET may share a URL.
+        for item in pending:
+            doc = web.get(item) if isinstance(item, str) else item
+            if (found := goal(doc)) is not None:
+                return found
+            for role in roles:
+                for link in doc[2].marked(role):
+                    if link.tag == "a" and (url := web.link(doc, link)) not in seen:
+                        pending.append(url)
+                        seen.add(url)
+        assert not required, (start[0], "no offered route", roles)
+        return None
+
+    def controls(doc, form, marker):
+        return [node for node in doc[2].nodes() if node.attrs.get("data-booking") == marker
+                and ((form.attrs.get("id") and node.attrs["form"] == form.attrs["id"])
+                     if "form" in node.attrs else form in node.ancestors())]
+
+    def form_on(doc, role):
+        return next(((doc, n) for n in doc[2].marked(role) if n.tag == "form"), None)
+
+    def draft(start, role):
+        return offered(start, lambda doc: form_on(doc, role), (role, *routes))
+
+    def notice(post, refusal=False):
+        page = web.result(post)
+        assert 200 <= page[1] < 500 and any(n.text().strip() for n in page[2].marked("error")) == refusal, page[:2]
+        return page
+
+    def catalog_at(when):
+        def target(doc):
+            region = section(doc, "catalog")
+            if region is not None:
+                rows = region.marked("resource-row")
+                if date_fact(region, exclude=rows) == when or (rows and all(date_fact(r) == when for r in rows)):
+                    return doc, region
+            return None
+
+        def chooser(doc, form):
+            parts = dict(zip(("date-year", "date-month", "date-day"), when.split("-")))
+            if controls(doc, form, "date"):
+                return [{"date": when if when != "undated" else ""}]
+            if len(parts) == 3 and all(controls(doc, form, part) for part in parts):
+                # Native selects may use padded or unpadded numeric values.
+                return [parts, {k: str(int(v)) for k, v in parts.items()}]
+            if when == "undated" and all(controls(doc, form, part) for part in
+                                         ("date-year", "date-month", "date-day")):
+                return [dict.fromkeys(("date-year", "date-month", "date-day"), "")]
+            return [{}]
+
+        def choose(doc):
+            if found := target(doc):
+                return found
+            widgets = doc[2].marked("date-view")
+            for widget in widgets:
+                if widget.tag == "a":
+                    continue
+                form = widget if widget.tag == "form" else next((n for n in doc[2].nodes()
+                    if n.tag == "form" and widget in controls(doc, n, "date-view")), None)
+                if form is None:
+                    continue
+                if widget is form:
+                    submitters = [n for n in doc[2].nodes() if n.tag in {"button", "input"}
+                                  and n.attrs.get("type", "submit" if n.tag == "button" else "text")
+                                  in {"submit", "image"} and not n.hidden()
+                                  and ((form.attrs.get("id") and n.attrs["form"] == form.attrs["id"])
+                                       if "form" in n.attrs else form in n.ancestors())]
+                else:
+                    submitters = [widget]
+                for submitter in submitters or [None]:
+                    for values in chooser(doc, form):
+                        try:
+                            get = web.form(doc, form, values, method="get", submitter=submitter)
+                        except AssertionError:
+                            continue  # A different offered control may work.
+                        result = web.get(*get)
+                        if found := offered(result, target, ("catalog",), required=False):
+                            return found
+            return None
+
+        def links(doc):
+            for n in doc[2].marked("catalog") + doc[2].marked("operator") + doc[2].marked("date-view"):
+                if n.tag == "a":
+                    value = n.attrs.get("data-booking-value")
+                    if n.attrs.get("data-booking") != "date-view" or value in (None, when):
+                        yield web.link(doc, n)
+
+        pending, seen = [web.origin], {web.origin}
+        for url in pending:
+            doc = web.get(url)
+            if found := choose(doc):
+                return found
+            for target_url in links(doc):
+                if target_url not in seen:
+                    pending.append(target_url)
+                    seen.add(target_url)
+        raise AssertionError((when, "no catalog reached; verify unsupported native controls directly"))
+
+    def resources(doc, catalog, when):
+        rows = catalog.marked("resource-row")
+        named = [n for n in rows if web_fact(n, "resource-name") not in defaults]
+        assert sorted(web_fact(n, "resource-name") for n in named) == sorted(capacities), rows
+        urls = {}
+        for row in named:
+            name = web_fact(row, "resource-name")
+            assert int(web_fact(row, "capacity")) == capacities[name], name
+            assert web_fact(row, "available") == balance(name, when), (name, when, balance(name, when))
+            urls[name] = web.link(doc, web_one(row.marked("resource-open"), "resource-open"))
+        return urls
+
+    def resource_section(doc, name):
+        def name_of(node):
+            nested = node.marked("list") + node.marked("row")
+            fact = web_one([n for n in node.marked("resource-name")
+                            if not any(p in nested for p in n.ancestors())], "resource name")
+            assert fact.text().strip(), name
+            return fact.attrs.get("data-booking-value", fact.text().strip())
+
+        return web_one([n for n in doc[2].marked("resource-details") if name_of(n) == name],
+                       "resource details")
+
+    def resource(url, name, when):
+        doc = web.get(url)
+        node = resource_section(doc, name)
+        shown = date_fact(node, exclude=node.marked("list") + node.marked("row"))
+        assert shown == when or (when == "undated" and shown is None), (url, shown, when)
+        assert web_fact(node, "available", exclude=next(iter(node.marked("list")), None)) == balance(name, when)
+        return doc, node
+
+    def detail(doc, record):
+        node = section(doc, "details")
+        if node is None:
+            return None
+        timeline = next(iter(node.marked("history")), None)
+        op, key, qty = record["events"][-1]
+        if [web_fact(node, role, exclude=timeline) for role in ("id", "key", "quantity", "status")] != [
+                str(record["id"]), key, qty, "cancelled" if op == "cancel" else "active"]:
+            return None
+        shown = date_fact(node, exclude=(timeline,))
+        if record["date"] != "undated":
+            assert shown == record["date"] and web_fact(node, "resource-name", exclude=timeline) == record["name"], doc[0]
+        else:
+            assert shown in (None, "undated"), (doc[0], shown)
+        return doc
+
+    def verify_detail(doc, record):
+        assert detail(doc, record), (doc[:2], record)
+        _, timeline = web.region(doc, "history")
+        assert [[web_fact(n, k) for k in ("operation", "key", "quantity")] for n in timeline.marked("event")] == record["events"]
+
+    def listing(doc, node, expected, *, scope=None):
+        label = node
+        if node.tag == "a":
+            doc, node = web.region(web.get(web.link(doc, node)), "list")
+        if scope:
+            assert (any(n.attrs.get("data-booking-value") == scope and n.text().strip()
+                        for n in (label, node)) or date_fact(node, exclude=node.marked("row")) == scope), (doc[0], scope)
+        by_key = {r["events"][-1][1]: r for r in expected}
+        rows = node.marked("row")
+        assert sorted(web_fact(row, "key") for row in rows) == sorted(by_key), (doc[0], by_key)
+        for row in rows:
+            key = web_fact(row, "key")
+            r = by_key[key]
+            assert web_fact(row, "quantity") == r["events"][-1][2]
+            name = web_fact(row, "resource-name")
+            assert name == r["name"] if r["name"] is not None else name not in capacities, name
+            shown = date_fact(row)
+            assert shown == r["date"] or (r["date"] == "undated" and shown is None), (key, shown)
+            verify_detail(web.get(web.link(doc, web_one(row.marked("open"), "open"))), r)
+
+    def checkpoint():
+        business_state()
+        for when in (day, next_day, "undated"):
+            doc, catalog = catalog_at(when)
+            for name, url in resources(doc, catalog, when).items():
+                page, region = resource(url, name, when)
+                lists = region.marked("list")
+                assert lists or when != "undated", (page[0], "missing existing resource list")
+                unfiltered = False
+                for node in lists:
+                    scope = node.attrs.get("data-booking-value")
+                    assert scope is None or scope == "undated" or is_day(scope), (page[0], scope)
+                    unfiltered |= scope is None
+                    listing(page, node, [r for r in active() if r["name"] == name and
+                                         (scope is None or r["date"] == scope)], scope=scope)
+                if when == "undated":
+                    assert unfiltered, (page[0], "missing unfiltered resource list")
+        home = web.get(web.origin)
+
+        def legacy(role):
+            return web_one([n for n in home[2].marked(role) if not any(
+                p.attrs.get("data-booking") in {"resource-details", "catalog"} for p in n.ancestors())], role)
+        available = legacy("available")
+        assert available.text().strip() and int(available.attrs.get("data-booking-value", available.text().strip())) == stock
+        operator = web.get(web.link(home, legacy("operator")))
+        assert any(n.text().strip() and n.attrs.get("data-booking-value", n.text().strip()) == str(stock)
+                   for n in operator[2].marked("available")), operator[0]
+        listing(home, legacy("list"), active())
+        for r in records:
+            if r.get("bookmark"):
+                verify_detail(web.get(r["bookmark"]), r)
+        business_state()
+
+    def race_snapshot(doc, winner, before, after):
+        node = resource_section(doc, room)
+        lists = [n for n in node.marked("list") if n.tag != "a"]
+        scope = date_fact(node, exclude=node.marked("list") + node.marked("row"))
+        assert scope == day, (doc[0], scope)
+        available = web_fact(node, "available", exclude=next(iter(node.marked("list")), None))
+        states = []
+        if doc[-1][0] <= winner[-1][1]:
+            states.append((1, before))
+        if winner[-1][0] <= doc[-1][1]:
+            states.append((0, after))
+
+        def matches(state):
+            count, bookings = state
+            return count == available and all(
+                sorted((web_fact(row, "key"), web_fact(row, "quantity"), date_fact(row) or "undated")
+                       for row in listing.marked("row")) ==
+                sorted(item for item in bookings if listing.attrs.get("data-booking-value") in (None, item[2]))
+                for listing in lists)
+
+        assert any(map(matches, states)), (doc[0], available, states, "inconsistent resource snapshot")
+
+    def create_draft(name, when):
+        if name is None:
+            return draft(web.get(web.origin), "create")
+        doc, region = catalog_at(when)
+        page, node = resource(resources(doc, region, when)[name], name, when)
+        for control in node.marked("create"):
+            if control.tag == "form":
+                return page, control
+            if control.tag == "a":
+                return offered(web.get(web.link(page, control)), lambda p: form_on(p, "create"), ("create",))
+        raise AssertionError((page[0], "missing booking journey"))
+
+    def submission(rendered, key, quantity, *, invalid=False):
+        doc, form = rendered
+        values = {"quantity": str(quantity)}
+        logical = form.attrs.get("data-booking-key")
+        field = None if logical is not None else web_one(controls(doc, form, "key"), "request key")
+        if field is not None and not field.hidden() and not ({"readonly", "disabled"} & field.attrs.keys()):
+            values["key"] = key
+        native = web.form(doc, form, values, invalid=invalid)
+        if field is not None:
+            logical, = [value for name, value in native[1] if name == field.attrs["name"]]
+        assert logical, (doc[0], "empty logical request key")
+        return native, logical
+
+    def transfer_form(rendered, source, target):
+        doc, form = rendered
+        values = {"to-key": target}
+        if any(not n.hidden() and not ({"readonly", "disabled"} & n.attrs.keys())
+               for n in controls(doc, form, "from-key")):
+            values["from-key"] = source
+        return web.form(doc, form, values)
+
+    def add_alias(record, alias):
+        record["aliases"].append(alias)
+        record["events"].append(["transfer", alias, record["events"][-1][2]])
+
+    def serial_winner(winner, loser):
+        # Either winner is legal when the requests overlap, but not if the
+        # losing request had already finished before the winner even started.
+        assert winner[-1][0] <= loser[-1][1], (winner[-1], loser[-1])
+
+    def creation(name, when, key, qty, *, invalid=False):
+        native, logical = submission(create_draft(name, when), key, qty, invalid=invalid)
+        assert logical == key, (logical, key)
+        return native
+
+    def remember(name, when, key, qty):
+        reply = lookup(key)
+        assert facts(reply, "key", "quantity") == [key, qty]
+        assert all(r["id"] != reply["id"] for r in records), reply
+        r = dict(id=reply["id"], name=name, date=when, aliases=[key], events=[["create", key, qty]])
+        records.append(r)
+        return r
+
+    def booked(post, record):
+        business_state()  # Observe POST commit independently of any result GET.
+        page = notice(post)
+        found = offered(page, lambda doc: detail(doc, record), routes)
+        verify_detail(found, record)
+        # Save a GET route, not an inline POST receipt address.
+        if not record.get("bookmark"):
+            candidate = web.get(found[0]) if found is not page or post[1] in web.redirects else None
+            if candidate is not None and detail(candidate, record):
+                record["bookmark"] = candidate[0]
+            else:
+                start = web.get(web.origin) if record["name"] is None else catalog_at("undated")[0]
+                saved_page = offered(start, lambda doc: detail(doc, record), routes)
+                record["bookmark"] = saved_page[0]
+        business_state()
+
+    def refused(post, *, recover=None):
+        business_state()
+        page = notice(post, refusal=True)
+        if recover is not None:
+            return offered(page, lambda doc: form_on(doc, recover), (recover, *routes))
+        return page
+
+    def create(name, when, key, qty):
+        post = web.exchange(*creation(name, when, key, qty))
+        r = remember(name, when, key, qty)
+        booked(post, r)
+        return r
+
+    def operation(endpoint, payload, *, method=None):
+        reply = api(endpoint, payload, method=method)
+        receipts.append([endpoint, payload, method, reply])
+        return reply
+
+    def cancel_record(record):
+        _, key, qty = record["events"][-1]
+        receipt = operation(path(record), None, method="DELETE")
+        assert facts(receipt, "id", "key", "quantity", "status") == [record["id"], key, qty, "cancelled"]
+        record["events"].append(["cancel", key, qty])
+
+    def retries():
+        for endpoint, payload, method, receipt in reversed(receipts):
+            role = endpoint.removeprefix(path(cancelled) + "/")
+            if role in {"extend", "release", "transfer"}:
+                reply = api(endpoint, payload, 410, body=True)
+                if role == "extend":
+                    assert isinstance(reply, dict), reply
+            else:
+                assert api(endpoint, payload, method=method) == receipt, endpoint
+
+    if phase == "before":
+        doc, region = offered(web.get(web.origin), lambda doc: (doc, n) if (n := section(doc, "catalog"))
+                              is not None else None, ("catalog", "operator"))
+        defaults = [web_fact(row, "resource-name") for row in region.marked("resource-row")]
+        assert len(defaults) <= 1, defaults
+        for name, capacity in capacities.items():
+            post = web.exchange(*web.form(*draft(web.get(web.origin), "add-resource"),
+                                           {"resource-name": name, "capacity": str(capacity)}))
+            notice(post)
+        stock -= 2
+        create(None, "undated", "G4 old default", 2)
+        assert operation("/stock/restock", {"key": "G4 restock", "quantity": 2})["remaining"] == 5
+        assert operation("/stock/withdraw", {"key": "G4 withdraw", "quantity": 1})["remaining"] == 4
+        stock = 4
+        create(room, "undated", "G4 undated studio", 1)
+        create(room, next_day, "G4 other day", 1)
+        create(kit, day, "G4 dated kit", 1)
+        checkpoint()
+
+        key = "G4 original"
+        rendered = create_draft(room, day)
+        native, logical = submission(rendered, key, 2)
+        assert logical == key
+        # Probe the actual POST fields only when the form exposes a day (including
+        # hidden carried fields). Do not invent URL parameters for opaque choices.
+        date_fields = [(role, field.attrs.get("name")) for role in ("date", "date-day")
+                       for field in controls(*rendered, role)]
+        for role, field in date_fields:
+            if field and any(name == field for name, _ in native[1]):
+                invalid = "2032-02-30" if role == "date" else "30"
+                bad = [(name, invalid if name == field else value) for name, value in native[1]]
+                post = web.exchange(native[0], bad, native[2])
+                lookup(key, 404)
+                correction = refused(post, recover="create")
+                checkpoint()
+                native, logical = submission(correction, key, 2)
+                assert logical == key
+                break
+        post = web.exchange(*native)
+        cancelled = remember(room, day, key, 2)
+        booked(post, cancelled)
+        survivor = create(room, day, "G4 second active", 1)
+        checkpoint()  # Two bookings share a day; other scopes still have their own balances.
+        over = "G4 over capacity"
+        post = web.exchange(*creation(room, day, over, 2, invalid=True))
+        lookup(over, 404)
+        refused(post, recover="create")
+        checkpoint()
+
+        # Compete for the last unit with different operations. Check committed
+        # quantity, binding and history before following either result.
+        rival = "G4 competing creation"
+        extend_draft, op_key = submission(draft(web.get(cancelled["bookmark"]), "extend"), "G4 extend", 1)
+        payload = {"key": op_key, "quantity": 1}
+        endpoint = path(cancelled) + "/extend"
+        claim = creation(room, day, rival, 1)
+        doc, region = catalog_at(day)
+        selected_url = resources(doc, region, day)[room]
+        before = [(r["events"][-1][1], r["events"][-1][2], r["date"]) for r in active() if r["name"] == room]
+        post, topup, snapshot = simultaneous(lambda: web.exchange(*claim), lambda: web.exchange(*extend_draft),
+                                              lambda: web.get(selected_url))
+        if api(path(cancelled))["quantity"] == 3:
+            serial_winner(topup, post)
+            race_snapshot(snapshot, topup, before, [(k, 3 if k == key else q, d) for k, q, d in before])
+            cancelled["events"].append(["extend", key, 3])
+            lookup(rival, 404)
+            booked(topup, cancelled)
+            refused(post, recover="create")
+        else:
+            serial_winner(post, topup)
+            race_snapshot(snapshot, post, before, before + [(rival, 1, day)])
+            contender = remember(room, day, rival, 1)
+            booked(post, contender)
+            refused(topup)
+            checkpoint()
+            cancel_record(contender)
+            # The original logical operation was refused (not consumed).
+            assert api(endpoint, payload)["quantity"] == 3
+            cancelled["events"].append(["extend", key, 3])
+            booked(web.exchange(*extend_draft), cancelled)
+        receipt = operation(endpoint, payload)
+        assert facts(receipt, "id", "key", "quantity") == [cancelled["id"], key, 3]
+        checkpoint()  # Sellout reached by either allowed ordering.
+        booked(web.exchange(*creation(room, day, key, 2, invalid=True)), cancelled)
+
+        endpoint = path(cancelled) + "/release"
+        release, op_key = submission(draft(web.get(cancelled["bookmark"]), "release"), "G4 release", 2)
+        post = web.exchange(*release)
+        cancelled["events"].append(["release", key, 1])
+        booked(post, cancelled)
+        assert operation(endpoint, {"key": op_key, "quantity": 2})["quantity"] == 1
+        api(endpoint, {"key": op_key, "quantity": 1}, 409)
+        checkpoint()  # Catalog and resource availability reflect the credit.
+        alias = "G4 moved"
+        rendered = draft(web.get(cancelled["bookmark"]), "transfer")
+        native = transfer_form(rendered, key, alias)
+        unused = "G4 stale destination"
+        stale = transfer_form(rendered, key, unused)
+        post = web.exchange(*native)
+        add_alias(cancelled, alias)
+        booked(post, cancelled)
+        receipt = operation(path(cancelled) + "/transfer", {"from_key": key, "to_key": alias})
+        assert facts(receipt, "id", "key", "quantity") == [cancelled["id"], alias, 1]
+        post = web.exchange(*stale)
+        lookup(unused, 404)
+        refused(post)
+        for bound in cancelled["aliases"]:
+            booked(web.exchange(*creation(room, day, bound, 2)), cancelled)
+            assert api("/reservations", {"key": bound, "quantity": 2})["id"] == cancelled["id"]
+        for name, when, qty in ((room, next_day, 2), (room, "undated", 2), (kit, day, 2), (room, day, 1)):
+            refused(web.exchange(*creation(name, when, alias, qty)), recover="create")
+        cancel_record(cancelled)
+        checkpoint()
+        saved.write_text(json.dumps([stock, defaults, records, receipts, cancelled["id"], survivor["id"]]))
+        return
+
+    stock, defaults, records, receipts, cancelled_id, survivor_id = json.loads(saved.read_text())
+    cancelled = next(r for r in records if r["id"] == cancelled_id)
+    survivor = next(r for r in records if r["id"] == survivor_id)
+    checkpoint()  # Read aliases, bookmark, history, lists and balances before any retry/write.
+    retries()     # The first DELETE after restart must return the same cancellation receipt.
+    for alias in cancelled["aliases"]:
+        api("/reservations", {"key": alias, "quantity": 2}, 409)
+        refused(web.exchange(*creation(room, day, alias, 2)), recover="create")
+    key = survivor["aliases"][0]
+    assert api("/reservations", {"key": key, "quantity": 1})["id"] == survivor["id"]
+    booked(web.exchange(*creation(room, day, key, 1)), survivor)
+    legacy = web.exchange(*creation(None, "undated", key, 1))
+    if any(n.text().strip() for n in web.result(legacy)[2].marked("error")):
+        # Explicit targeting of the undated default is a legitimate conflict.
+        # A refusal here needs direct verification of whether the form targets it.
+        refused(legacy)
+    else:
+        booked(legacy, survivor)
+    checkpoint()
+    create(room, day, "G4 over capacity", 2)  # The earlier refusal did not bind this key.
+    payload = {"key": "G4 fresh default", "quantity": 1}
+    api("/reservations", payload, 201)
+    stock -= 1
+    remember(None, "undated", payload["key"], payload["quantity"])
+    retries()
+    checkpoint()
+
+    # One global destination is simultaneously a fresh booking on a different
+    # date and a new transfer alias. Either may win, but never both.
+    contested = "G4 contested alias"
+    native = transfer_form(draft(web.get(survivor["bookmark"]), "transfer"), key, contested)
+    claim = creation(room, next_day, contested, 1)
+    move, create_post = simultaneous(lambda: web.exchange(*native), lambda: web.exchange(*claim))
+    if lookup(contested)["id"] == survivor["id"]:
+        serial_winner(move, create_post)
+        add_alias(survivor, contested)
+        booked(move, survivor)
+        refused(create_post, recover="create")
+    else:
+        serial_winner(create_post, move)
+        winner = remember(room, next_day, contested, 1)
+        booked(create_post, winner)
+        refused(move)
+    checkpoint()
+
+
 def check(case, phase):
     for _ in range(50):
         try:
@@ -3273,6 +3854,9 @@ def check(case, phase):
         return
     if case == "manage":
         check_manage(phase, saved)
+        return
+    if case == "dates":
+        check_dates(phase, saved)
         return
     if case == "resources":
         check_resources(phase, saved)
