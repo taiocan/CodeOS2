@@ -5,13 +5,14 @@ import json
 from base64 import b64decode, b64encode
 from html import escape
 from http import HTTPStatus
-from urllib.parse import quote, unquote
+from urllib.parse import parse_qs, quote, unquote
 
 BOOKINGS = "/bookings"
 OPERATOR = "/operator"
 CATALOG = "/resources"
 BOOKING_ACTIONS = ("release", "extend", "transfer")
 STOCK_ACTIONS = ("restock", "withdraw")
+RESOURCE_LIST_TITLE = "All active bookings for this resource (all dates and undated)"
 
 
 def booking_id(path: str) -> str | None:
@@ -38,6 +39,16 @@ def resource_id(path: str) -> str | None:
 
 def resource_url(identifier: str) -> str:
     return CATALOG + "/" + quote(identifier, safe="")
+
+
+def _day_url(url: str, day: str | None) -> str:
+    return url if day is None else f"{url}?date={day}"
+
+
+def _date_fact(day: str | None) -> str:
+    if day is None:
+        return '<span data-booking="date" data-booking-value="undated">Undated</span>'
+    return f'<time data-booking="date" datetime="{day}">{day}</time>'
 
 
 def _source_value(key: str) -> str:
@@ -112,22 +123,23 @@ def _key(value: str) -> str:
 
 
 _ERROR_MESSAGES = {
-    "error=form": "Submit one booking key and one quantity using the form.",
-    "error=key": "Enter a booking key.",
-    "error=quantity": "Enter a whole number greater than zero for the quantity.",
-    "error=cancelled": "That key belongs to a cancelled booking. Use a new key to make a new booking.",
-    "error=conflict": (
+    "form": "Submit one booking key and one quantity using the form.",
+    "date": "Enter a valid Gregorian date (YYYY-MM-DD), or leave the date blank for undated bookings.",
+    "key": "Enter a booking key.",
+    "quantity": "Enter a whole number greater than zero for the quantity.",
+    "cancelled": "That key belongs to a cancelled booking. Use a new key to make a new booking.",
+    "conflict": (
         "That key is already bound. To retry, use the original quantity and, if choosing a resource, "
-        "the original resource. For a new booking, use a new key."
+        "the original resource and date. For a new booking, use a new key."
     ),
-    "error=stock": "There are not enough units available. Try a smaller quantity or retry when more units are available.",
-    "error=creation": "The booking could not be created. Check your key and quantity and try again.",
+    "stock": "There are not enough units available. Try a smaller quantity or retry when more units are available.",
+    "creation": "The booking could not be created. Check your key and quantity and try again.",
 }
 
 
 def creation_refusal(reason: str) -> str:
     code = {"cancelled": "cancelled", "conflicting payload": "conflict", "insufficient stock": "stock"}
-    return "?error=" + code.get(reason, "creation")
+    return code.get(reason, "creation")
 
 
 def _availability(available: int) -> str:
@@ -138,17 +150,25 @@ def _operator_link() -> str:
     return f'<a href="{OPERATOR}" data-booking="operator">Manage available stock</a>'
 
 
-def _catalog_link() -> str:
-    return f'<a href="{CATALOG}" data-booking="catalog">Resource catalog</a>'
+def _catalog_link(day: str | None = None) -> str:
+    return f'<a href="{_day_url(CATALOG, day)}" data-booking="catalog">Resource catalog</a>'
+
+
+def _resource_name(booking) -> str:
+    name = booking.get("resource_name")
+    return "Default inventory" if name is None else name
 
 
 def _listing(bookings, *, title: str = "Active bookings") -> str:
     rows = []
     for booking in bookings:
         url = escape(booking_url(booking["id"]))
+        resource = _text_fact("resource-name", _resource_name(booking))
+        date_label = _date_fact(booking["booking_day"])
         rows.append(f'''<li data-booking="row">
           <a href="{url}" data-booking="open">{_key(booking['key'])}</a>
           · <span data-booking="quantity">{booking['quantity']}</span> held
+          · {resource} · {date_label}
         </li>''')
     listing = "<ul>" + "\n".join(rows) + "</ul>" if rows else "<p>No active bookings yet.</p>"
     return f'''<section data-booking="list">
@@ -161,19 +181,26 @@ def _error(message: str | None) -> str:
     return f'<p class="error" data-booking="error" role="alert">{escape(message)}</p>' if message else ""
 
 
-def _create_form(url: str, title: str, query: str) -> str:
+def _create_form(
+    url: str, title: str, query: str, *, named: bool = False, day: str | None = None
+) -> str:
+    error = parse_qs(query).get("error", [""])[0]
+    date_field = f'''<label for="create-date">Booking date (optional; blank means undated)</label>
+        <input id="create-date" name="date" type="date" data-booking="date" value="{day or ''}">''' if named else ""
+    retry_target = " and the original date (or leave it blank if undated)" if named else ""
     return f'''
     <section>
       <h2>{title}</h2>
-      <p id="retry-help">Choose a key you can keep. To retry a booking, use the same key and original quantity.</p>
-      {_error(_ERROR_MESSAGES.get(query))}
-      <form method="post" action="{escape(url)}" data-booking="create">
+      <p id="retry-help">Choose a key you can keep. To retry a booking, use the same key and original quantity{retry_target}.</p>
+      {_error(_ERROR_MESSAGES.get(error))}
+      <form method="post" action="{escape(_day_url(url, day))}" data-booking="create">
         <label for="create-key">Booking key</label>
         <input id="create-key" name="key" data-booking="key" type="text"
                required spellcheck="false" autocapitalize="none" aria-describedby="retry-help">
         <label for="create-quantity">Quantity</label>
         <input id="create-quantity" name="quantity" data-booking="quantity" type="text"
                required inputmode="numeric" pattern="[0-9]+">
+        {date_field}
         <button type="submit">Create booking</button>
       </form>
     </section>'''
@@ -188,13 +215,31 @@ def overview(available, bookings, *, query: str) -> str:
     {_listing(bookings, title="All active bookings")}''')
 
 
-def catalog(resources, *, query: str) -> str:
+def _date_picker(url: str, day: str | None) -> str:
+    return f'''<form method="get" action="{url}" data-booking="date-view">
+      <label for="view-date">Availability date (optional)</label>
+      <input id="view-date" name="date" type="date" data-booking="date" value="{day or ''}">
+      <button type="submit">View availability</button>
+    </form>
+    <p><a href="{url}" data-booking="date-view" data-booking-value="undated">View undated availability</a></p>'''
+
+
+def invalid_date(url: str) -> str:
+    return _page("Invalid date", f'''
+    {_error(_ERROR_MESSAGES["date"])}
+    {_date_picker(url, None)}
+    <p>{_catalog_link()}</p>''')
+
+
+def catalog(resources, *, day: str | None, query: str) -> str:
     rows = []
     for resource in resources:
-        url = resource_url(resource["resource_id"])
+        url = _day_url(resource_url(resource["resource_id"]), day)
         name = _text_fact("resource-name", resource["name"])
         rows.append(f'''<li data-booking="resource-row">
           <a href="{url}" data-booking="resource-open">{name}</a>
+          · Capacity: <span data-booking="capacity">{resource['capacity']}</span>
+          · Available: <span data-booking="available">{resource['available']}</span>
         </li>''')
     listing = "<ul>" + "\n".join(rows) + "</ul>" if rows else "<p>No named resources yet.</p>"
     message = {
@@ -206,6 +251,8 @@ def catalog(resources, *, query: str) -> str:
     <p>Each named resource has its own inventory, separate from the default inventory.</p>
     <section data-booking="catalog">
       <h2>Named resources</h2>
+      <p>Availability for: {_date_fact(day)}</p>
+      {_date_picker(CATALOG, day)}
       {listing}
     </section>
     <section>
@@ -222,17 +269,30 @@ def catalog(resources, *, query: str) -> str:
     </section>''')
 
 
-def resource_detail(identifier: str, name: str, available: int, bookings, *, query: str) -> str:
+def resource_detail(identifier: str, name: str, available: int, bookings, *, day: str | None, query: str) -> str:
     notice = '<p data-booking="notice" role="status">Resource added.</p>' if query == "result=added" else ""
+    url = resource_url(identifier) + BOOKINGS
+    # Keep the legacy undated resource summary separate from the booking-row facts.
+    listing = (_listing(bookings, title=RESOURCE_LIST_TITLE) if day is not None else
+               f'<p><a href="{url}" data-booking="list">{RESOURCE_LIST_TITLE}</a></p>')
     return _page("Resource details", f'''
-    <p>{_catalog_link()}</p>
+    <p>{_catalog_link(day)}</p>
     {notice}
     <section data-booking="resource-details">
       <h2>{_text_fact("resource-name", name)}</h2>
+      <p>Availability for: {_date_fact(day)}</p>
       {_availability(available)}
-      {_create_form(resource_url(identifier) + BOOKINGS, "Create a booking for this resource", query)}
-      {_listing(bookings)}
+      {_create_form(url, "Create a booking for this resource", query, named=True, day=day)}
+      {listing}
     </section>''')
+
+
+def resource_listing(identifier: str, name: str, bookings) -> str:
+    target = resource_url(identifier)
+    return _page("Resource bookings", f'''
+    <p><a href="{target}" data-booking="resource-open">{_text_fact("resource-name", name)}</a>
+    · {_catalog_link()}</p>
+    {_listing(bookings, title=RESOURCE_LIST_TITLE)}''')
 
 
 def resource_not_found() -> str:
@@ -256,9 +316,9 @@ def detail(booking, history, *, query: str) -> str:
     status = "cancelled" if cancelled else "active"
     label = "Quantity refunded" if cancelled else "Quantity held"
     if booking["resource_id"] is None:
-        resource = '<a href="/">Default inventory</a>'
+        resource = '<a href="/" data-booking="resource-name">Default inventory</a>'
     else:
-        target = resource_url(booking["resource_id"])
+        target = _day_url(resource_url(booking["resource_id"]), booking["booking_day"])
         name = _text_fact("resource-name", booking["resource_name"])
         resource = f'<a href="{target}" data-booking="resource-open">{name}</a>'
     cancel = "" if cancelled else f'''
@@ -289,6 +349,7 @@ def detail(booking, history, *, query: str) -> str:
       <dl class="facts">
         <dt>Booking ID</dt><dd data-booking="id">{escape(identifier)}</dd>
         <dt>Resource</dt><dd>{resource}</dd>
+        <dt>Date</dt><dd>{_date_fact(booking['booking_day'])}</dd>
         <dt>Current key</dt><dd>{_key(booking['key'])}</dd>
         <dt>Status</dt><dd data-booking="status" data-booking-value="{status}">{status.capitalize()}</dd>
         <dt>{label}</dt><dd data-booking="quantity">{booking['quantity']}</dd>
