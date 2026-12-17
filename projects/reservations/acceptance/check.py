@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from email.message import Message
 from html.parser import HTMLParser
 from http.cookiejar import CookieJar, MozillaCookieJar
+from importlib.util import module_from_spec, spec_from_file_location
 from itertools import permutations
 import json
 from pathlib import Path
@@ -3251,7 +3252,7 @@ def check_resources(phase, saved):
     checkpoint()
 
 
-def check_dates(phase, saved):
+def check_dates(phase, saved, *, resource_fixture=False, on_restart=None, semantic=None):
     web = BookingHTTP()
     room, kit = "Studio Café", "Projector kit"
     day, next_day = "2032-02-29", "2032-03-01"
@@ -3482,7 +3483,8 @@ def check_dates(phase, saved):
                         for n in (label, node)) or date_fact(node, exclude=node.marked("row")) == scope), (doc[0], scope)
         by_key = {r["events"][-1][1]: r for r in expected}
         rows = node.marked("row")
-        assert sorted(web_fact(row, "key") for row in rows) == sorted(by_key), (doc[0], by_key)
+        keys = sorted(web_fact(row, "key") for row in rows)
+        assert keys == sorted(by_key), (doc[0], "resource list keys", keys, sorted(by_key))
         for row in rows:
             key = web_fact(row, "key")
             r = by_key[key]
@@ -3653,6 +3655,170 @@ def check_dates(phase, saved):
             else:
                 assert api(endpoint, payload, method=method) == receipt, endpoint
 
+    if resource_fixture:
+        def plain_catalog():
+            # Reproduce the direct catalog journey without ever selecting a date.
+            return offered(web.get(web.origin), lambda doc: (doc, n) if
+                           (n := section(doc, "catalog")) is not None else None,
+                           ("catalog", "operator"))
+
+        # Standalone restoration probe and reusable protected-store fixture.
+        # In particular, do not ask for customers, reports or a download here.
+        def read_resource_list():
+            doc, catalog = plain_catalog()
+            row = web_one([n for n in catalog.marked("resource-row")
+                           if web_fact(n, "resource-name") == room], "plain catalog entry")
+            url = web.link(doc, web_one(row.marked("resource-open"), "plain resource link"))
+            page, region = resource(url, room, "undated")
+            lists = region.marked("list")
+            assert any(n.attrs.get("data-booking-value") is None for n in lists), (
+                page[0], "missing all-date active list")
+            for node in lists:
+                scope = node.attrs.get("data-booking-value")
+                assert scope in (None, "undated") or is_day(scope), (page[0], scope)
+                expected = [r for r in active() if r["name"] == room and scope in (None, r["date"])]
+                listing(page, node, expected, scope=scope)
+
+        def observe(path, payload=None, method=None):
+            status, raw = request(path, payload, method=method, read_limit=None, decode=bytes.decode)
+            return [status, raw]
+
+        assert phase in {"before", "verify", "after"}, phase
+        if phase == "before":
+            _, catalog = plain_catalog()
+            defaults = [web_fact(row, "resource-name") for row in catalog.marked("resource-row")]
+            capacities["Unused mission resource"] = 2
+            if semantic:
+                semantic.start(web)
+            for name, capacity in capacities.items():
+                notice(web.exchange(*web.form(*draft(web.get(web.origin), "add-resource"),
+                                              {"resource-name": name, "capacity": str(capacity)})))
+            fixture = [
+                (None, "undated", "Mission legacy default", 2),
+                (room, "undated", " Mission undated + café ", 2),
+                (room, day, "Mission leap day", 2),
+                (room, next_day, "Mission next day", 1),
+                (kit, day, "Mission other resource", 1),
+                (room, day, "Mission cancelled", 2 if semantic else 1),
+            ]
+            if semantic:
+                # A different nonzero cell and a same-cell sum, in addition to
+                # the undated, idle, and customerless controls.
+                fixture.insert(-1, (kit, next_day, "Mission second customer", 2))
+            for name, when, key, qty in fixture:
+                customer = semantic.assignee(key) if semantic else None
+                if customer is None:
+                    post = web.exchange(*creation(name, when, key, qty))
+                else:
+                    post = semantic.driver.book(web, name, when, key, qty, customer)
+                if name is None:
+                    stock -= qty
+                record = remember(name, when, key, qty)
+                if semantic:
+                    record["customer"] = customer
+                    business_state()  # Before following this submission's result.
+                    if customer is not None:
+                        semantic.check_bookings(BookingHTTP(), records, verify_detail)
+                # The cancelled booking needs its pre-cancellation bookmark. Do
+                # not navigate the active resource list to finish its own setup.
+                if key == "Mission cancelled":
+                    result = notice(post)
+                    found = offered(result, lambda doc: detail(doc, record), routes)
+                    if found is not result or post[1] in web.redirects:
+                        if detail(web.get(found[0]), record):
+                            record["bookmark"] = found[0]
+                else:
+                    notice(post)
+
+            def commit(path, payload=None, method=None):
+                status, raw = observe(path, payload, method)
+                assert status == 200, (path, status, raw)
+                receipts.append([path, payload, method, raw])
+
+            commit("/stock/restock", {"key": " Mission restock + ", "quantity": 4})
+            commit("/stock/withdraw", {"key": "Mission withdrawal", "quantity": 1})
+            stock += 3
+            record = records[1]
+            key = record["aliases"][0]
+            commit(path(record) + "/release", {"key": "Mission release", "quantity": 1})
+            record["events"].append(["release", key, 1])
+            commit(path(record) + "/extend", {"key": "Mission top-up", "quantity": 2})
+            record["events"].append(["extend", key, 3])
+            alias = " Mission moved & café + "
+            commit(path(record) + "/transfer", {"from_key": key, "to_key": alias})
+            add_alias(record, alias)
+            cancelled = records[-1]
+            if semantic:
+                semantic.check_utilization(web, capacities, records)
+                commit(path(cancelled) + "/release", {"key": "Mission pre-cancel release", "quantity": 1})
+                cancelled["events"].append(["release", "Mission cancelled", 1])
+                commit(path(cancelled) + "/transfer", {"from_key": "Mission cancelled", "to_key": "Mission cancelled alias"})
+                add_alias(cancelled, "Mission cancelled alias")
+                semantic.edit(web)
+                semantic.observe(web, stock, capacities, records, receipts, verify_detail)
+            commit(path(cancelled), method="DELETE")
+            cancelled["events"].append(["cancel", cancelled["aliases"][-1], 1])
+        else:
+            stock, defaults, capacities, records, receipts, *customer_state = json.loads(saved.read_text())
+            if semantic:
+                semantic.customers, = customer_state
+            else:
+                assert not customer_state, "Use the semantic driver in both phases"
+
+        read_resource_list()
+        business_state()
+        if semantic:
+            semantic.observe(web, stock, capacities, records, receipts, verify_detail)
+            business_state()
+        if phase == "before":
+            # Save stable GET links only after independently checking the list.
+            start, _ = catalog_at("undated")
+            for record in records:
+                if not record.get("bookmark"):
+                    found = offered(start if record["name"] else web.get(web.origin),
+                                    lambda doc: detail(doc, record), routes, required=False)
+                    if found is not None:
+                        record["bookmark"] = found[0]
+            observations = [stock, defaults, capacities, records, receipts]
+            if semantic:
+                observations.append(semantic.customers)
+            saved.write_text(json.dumps(observations, indent=2))
+        else:
+            for record in records:
+                if record.get("bookmark"):
+                    verify_detail(web.get(record["bookmark"]), record)
+            for when in ("undated", day, next_day):
+                doc, catalog = catalog_at(when)
+                for name, url in resources(doc, catalog, when).items():
+                    resource(url, name, when)
+            if phase == "verify":  # Read-only upgrade checkpoint before testing retries.
+                return
+            if on_restart is not None:
+                on_restart()
+            # All prior state was observed before sending the first retry. Use
+            # the same lossless decoder for the old and new JSON receipt.
+            def numbers(text):
+                return json.loads(text, parse_int=Decimal, parse_float=Decimal)
+
+            for endpoint, payload, method, original in receipts:
+                gone = (endpoint.startswith(path(records[-1]) + "/") and
+                        endpoint.rsplit("/", 1)[-1] in {"release", "extend", "transfer"})
+                status, raw = observe(endpoint, payload, method)
+                if gone:
+                    assert status == 410 and isinstance(numbers(raw), dict), (endpoint, status, raw)
+                else:
+                    assert status == 200 and mission_equal(numbers(raw), numbers(original)), (endpoint, original, status, raw)
+            if semantic:
+                for record in active():
+                    for alias in record["aliases"]:
+                        reply = api("/reservations", {"key": alias, "quantity": record["events"][0][2]})
+                        assert reply["id"] == record["id"], (alias, reply)
+                for alias in records[-1]["aliases"]:
+                    api("/reservations", {"key": alias, "quantity": records[-1]["events"][0][2]}, 409)
+                semantic.observe(web, stock, capacities, records, receipts, verify_detail)
+            business_state()
+        return
+
     if phase == "before":
         doc, region = offered(web.get(web.origin), lambda doc: (doc, n) if (n := section(doc, "catalog"))
                               is not None else None, ("catalog", "operator"))
@@ -3815,7 +3981,203 @@ def check_dates(phase, saved):
     checkpoint()
 
 
-def check(case, phase):
+def mission_equal(left, right):
+    """Exact semantic comparison, including nested receipt facts."""
+    if type(left) in (int, Decimal) and type(right) in (int, Decimal):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(mission_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(mission_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def mission_members(kind, actual, expected):
+    """Exact unordered membership; duplicates are not collapsed."""
+    remaining = list(actual)
+    for item in expected:
+        match = next((i for i, seen in enumerate(remaining) if mission_equal(seen, item)), None)
+        assert match is not None, (kind, "missing or incorrect", item, actual)
+        remaining.pop(match)
+    assert not remaining, (kind, "unexpected or duplicate", remaining)
+
+
+class MissionOracle:
+    """Independent scenario and assertions, separate from UI and download decoding."""
+
+    def __init__(self, driver):
+        self.driver = driver
+        self.customers = []
+
+    def start(self, web):
+        self.export(web, 5, {}, [], [])
+        for name in ("Mission José", "Mission Lin", "Mission unused customer"):
+            ref, submitted = self.driver.create_customer(web, name)
+            assert isinstance(ref, str) and ref and all(row[0] != ref for row in self.customers), ref
+            self.customers.append([ref, submitted])
+        self.profiles(web)
+
+    def assignee(self, key):
+        # Different customers share the same resource/day. Neither resource
+        # nor date can stand in for the persisted association.
+        index = {"Mission leap day": 0, "Mission cancelled": 1,
+                 "Mission second customer": 1}.get(key)
+        return self.customers[index][0] if index is not None else None
+
+    def edit(self, web):
+        ref, original = self.customers[0]
+        changed = self.driver.edit_customer(web, ref, "Mission José edited")
+        assert not mission_equal(changed, original), ("fixture needs a changed customer field", changed)
+        self.customers[0][1] = changed
+        self.profiles(web)
+
+    def profiles(self, web):
+        mission_members("customer directory", self.driver.customer_refs(web),
+                        [ref for ref, _ in self.customers])
+        for ref, expected in self.customers:
+            actual = self.driver.profile(web, ref)
+            assert mission_equal(actual, expected), ("customer profile", ref, actual, expected)
+
+    def check_bookings(self, web, records, verify_detail):
+        for ref, _ in self.customers:
+            scope, pages = self.driver.customer_bookings(web, ref)
+            assert scope in {"all", "active"}, (ref, scope)
+            expected = [r for r in records if r["customer"] == ref and
+                        (scope == "all" or r["events"][-1][0] != "cancel")]
+            by_id = {str(r["id"]): r for r in expected}
+            ids = []
+            for page in pages:
+                detail = web_one([n for n in page[2].marked("details") if n.tag != "a"], "booking details")
+                identifier = web_fact(detail, "id", exclude=next(iter(detail.marked("history")), None))
+                assert identifier in by_id, ("wrong customer booking", ref, identifier, list(by_id))
+                verify_detail(page, by_id[identifier])
+                ids.append(identifier)
+            mission_members(("bookings for customer", ref), ids, list(by_id))
+
+    def check_utilization(self, web, capacities, records):
+        for day in ("2032-02-29", "2032-03-01"):
+            cells = self.driver.utilization(web, day)
+            mission_members(("report resource and date context", day),
+                            [[name, shown_day] for name, shown_day, *_ in cells],
+                            [[name, day] for name in capacities])
+            for name, _, mode, value, denominator in cells:
+                used = sum(r["events"][-1][2] for r in records if (r["name"], r["date"]) == (name, day)
+                           and r["events"][-1][0] != "cancel")
+                capacity = capacities[name]
+                if mode == "units":
+                    correct = mission_equal(value, used) and mission_equal(denominator, capacity)
+                else:
+                    # A ratio/percent may be rounded to the display's last place.
+                    assert mode == "ratio", (name, day, mode)
+                    ratio, step = Decimal(value), Decimal(denominator)
+                    assert ratio.is_finite() and step.is_finite() and 0 <= ratio <= 1 and 0 <= step <= 1
+                    correct = abs(ratio * capacity - used) <= step * capacity / 2
+                assert correct, ("utilization", name, day, mode, value, denominator, "expected", used, capacity)
+
+    def observe(self, web, stock, capacities, records, receipts, verify_detail):
+        self.profiles(web)
+        self.check_bookings(web, records, verify_detail)
+        self.check_utilization(web, capacities, records)
+        self.export(web, stock, capacities, records, receipts)
+
+    def export(self, web, stock, capacities, records, receipts):
+        snapshot = self.driver.export_snapshot(web)
+        assert mission_equal(snapshot["stock"], stock), ("export default stock", snapshot["stock"], stock)
+        mission_members("export resources", snapshot["resources"], [[k, v] for k, v in capacities.items()])
+        mission_members("export customers", snapshot["customers"], self.customers)
+        wanted = []
+        for r in records:
+            op, key, quantity = r["events"][-1]
+            wanted.append(dict(id=r["id"], resource=r["name"],
+                               date=None if r["date"] == "undated" else r["date"], customer=r["customer"],
+                               original_key=r["events"][0][1], original_quantity=r["events"][0][2],
+                               key=key, quantity=quantity, status="cancelled" if op == "cancel" else "active",
+                               history=r["events"]))
+        # Bindings are separate in the oracle so their order and placement in
+        # the download are immaterial, but duplicate or dangling bindings fail.
+        mission_members("export bookings and associations", snapshot["bookings"], wanted)
+        mission_members("export creation bindings", snapshot["bindings"],
+                        [[alias, r["id"]] for r in records for alias in r["aliases"]])
+        wanted = []
+        booking_paths = {"/reservations/" + quote(str(r["id"]), safe=""): r["id"] for r in records}
+        for endpoint, payload, method, original in receipts:
+            base, _, operation = endpoint.rpartition("/")
+            if method == "DELETE":
+                operation, base = "cancel", endpoint
+            wanted.append([operation, booking_paths.get(base), payload,
+                           json.loads(original, parse_int=Decimal, parse_float=Decimal)])
+        mission_members("export replay inputs and original outcomes", snapshot["receipts"], wanted)
+
+
+def check_mission(phase, saved, driver_path=None):
+    """Portable HTTP gate plus independently mapped semantic observations."""
+    web = BookingHTTP()
+
+    def discovery():
+        missing = {"customers", "utilization", "export"}
+        downloads = set()
+        pending, seen = [web.origin], {web.origin}
+        for url in pending:
+            doc = web.get(url)
+            missing.difference_update(role for role in tuple(missing) if doc[2].marked(role))
+            for link in doc[2].marked("export"):
+                if link.tag == "a" and "download" in link.attrs:
+                    downloads.add(web.link(doc, link))
+            if not missing:
+                break
+            # Reuse marked non-mutating navigation. Do not guess at the meaning
+            # of a native submitter or parse a download response as HTML.
+            for role in ("home", "operator", "catalog", "customers", "utilization", "resource-open", "create"):
+                for link in doc[2].marked(role):
+                    if link.tag == "a" and (target := web.link(doc, link)) not in seen:
+                        seen.add(target)
+                        pending.append(target)
+        return missing, downloads
+
+    def download_smoke(downloads):
+        # This covers explicit native download links. Attachment links without
+        # the attribute, form actions and multi-step flows are verified directly.
+        for url in downloads:
+            for _ in range(8):
+                with web.send(web.browser, Request(url)) as response:
+                    if response.status not in web.redirects:
+                        assert 200 <= response.status < 300 and response.read(1), (url, response.status)
+                        break
+                    url = web.local(url, response.headers["Location"])
+            else:
+                raise AssertionError((url, "download redirect loop"))
+
+    def check_entries():
+        missing, downloads = discovery()
+        assert not missing, ("missing mission entry points", sorted(missing))
+        download_smoke(downloads)
+
+    if driver_path is not None:
+        spec = spec_from_file_location("mission_observer", driver_path)
+        driver = module_from_spec(spec)
+        spec.loader.exec_module(driver)
+        check_dates(phase, saved, resource_fixture=True, semantic=MissionOracle(driver))
+        return
+
+    if phase == "before":
+        assert web.json_get("/stock", 200)["remaining"] == 5
+        assert web.json_get("/reservations", 200) == []
+        _, fresh_downloads = discovery()
+        download_smoke(fresh_downloads)
+        assert web.json_get("/stock", 200)["remaining"] == 5
+        assert web.json_get("/reservations", 200) == []
+    check_dates(phase, saved, resource_fixture=True, on_restart=check_entries)
+    if phase == "before":
+        check_entries()
+    # A direct browser and semantic data check is required even if this gate
+    # passes. See preparation-notes-mission.md for the fresh/populated/overlap
+    # oracles and before/after restart and upgrade evidence.
+
+
+def check(case, phase, driver_path=None):
+    assert driver_path is None or case == "mission", "The observer is only for mission"
     for _ in range(50):
         try:
             readiness = {"skip_body_for": (200,)} if case == "restock" else {}
@@ -3854,6 +4216,12 @@ def check(case, phase):
         return
     if case == "manage":
         check_manage(phase, saved)
+        return
+    if case == "mission":
+        check_mission(phase, saved, driver_path)
+        return
+    if case == "resource-list-regression":
+        check_dates(phase, saved, resource_fixture=True)
         return
     if case == "dates":
         check_dates(phase, saved)
