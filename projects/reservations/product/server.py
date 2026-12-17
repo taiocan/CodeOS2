@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import booking_web as web
+from state_export import build_export
 
 DB_PATH = Path("/data/reservations.sqlite3")
 HOST = "127.0.0.1"
@@ -43,8 +44,9 @@ def _booking_day(values: list[str]) -> str | None:
     return value
 
 
-def _query_day(query: str) -> str | None:
-    return _booking_day(parse_qs(query, keep_blank_values=True).get("date", []))
+def _query_day(query: str, *, default: str | None = None) -> str | None:
+    values = parse_qs(query, keep_blank_values=True).get("date")
+    return default if values is None else _booking_day(values)
 
 
 def _stored_units(units: int) -> int | bytes:
@@ -70,7 +72,7 @@ def _create_reservations(conn: sqlite3.Connection, *, replacement: bool = False)
 
 
 def _init_db(path: Path) -> None:
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         # Replacing the legacy table must not affect release history referencing it.
         conn.execute("PRAGMA foreign_keys=OFF")
         conn.execute("PRAGMA journal_mode=WAL")
@@ -125,6 +127,23 @@ def _init_db(path: Path) -> None:
                 "ALTER TABLE reservations ADD COLUMN booking_day TEXT "
                 "CHECK (booking_day IS NULL OR resource_id IS NOT NULL)"
             )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS customers (
+                customer_id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                contact TEXT NOT NULL
+            )
+            """
+        )
+        if "customer_id" not in columns:
+            conn.execute(
+                "ALTER TABLE reservations ADD COLUMN customer_id TEXT REFERENCES customers (customer_id)"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS active_by_customer ON reservations (customer_id) "
+            "WHERE cancelled = 0 AND customer_id IS NOT NULL"
+        )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS active_by_day ON reservations (booking_day, resource_id) "
             "WHERE cancelled = 0 AND booking_day IS NOT NULL"
@@ -300,14 +319,16 @@ class ReservationStore:
                 })
             return resources
 
-    def resource_overview(self, resource_id: str, day: str | None) -> tuple[str, int, list[dict[str, Any]]] | None:
+    def resource_overview(
+        self, resource_id: str, day: str | None
+    ) -> tuple[str, int, list[dict[str, Any]], list[dict[str, str]]] | None:
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN")
             row = conn.execute("SELECT name FROM resources WHERE resource_id = ?", (resource_id,)).fetchone()
             if row is None:
                 return None
             bookings = self._active_rows(conn, resource_id, browser=True) if day is not None else []
-            return row["name"], self._stock(conn, resource_id, day), bookings
+            return row["name"], self._stock(conn, resource_id, day), bookings, self._customers(conn)
 
     def resource_bookings(self, resource_id: str) -> tuple[str, list[dict[str, Any]]] | None:
         with closing(self._connect()) as conn, conn:
@@ -316,6 +337,48 @@ class ReservationStore:
             if row is None:
                 return None
             return row["name"], self._active_rows(conn, resource_id, browser=True)
+
+    @staticmethod
+    def _customers(conn: sqlite3.Connection) -> list[dict[str, str]]:
+        return [dict(row) for row in conn.execute(
+            "SELECT customer_id AS id, name, contact FROM customers ORDER BY name COLLATE NOCASE, customer_id"
+        )]
+
+    def list_customers(self) -> list[dict[str, str]]:
+        with closing(self._connect()) as conn:
+            return self._customers(conn)
+
+    def add_customer(self, name: str, contact: str) -> str:
+        customer_id = uuid.uuid4().hex
+        with closing(self._connect()) as conn:
+            conn.execute(
+                "INSERT INTO customers (customer_id, name, contact) VALUES (?, ?, ?)",
+                (customer_id, name, contact),
+            )
+        return customer_id
+
+    def update_customer(self, customer_id: str, name: str, contact: str) -> bool:
+        with closing(self._connect()) as conn:
+            updated = conn.execute(
+                "UPDATE customers SET name = ?, contact = ? WHERE customer_id = ?",
+                (name, contact, customer_id),
+            )
+            return updated.rowcount == 1
+
+    def customer_overview(self, customer_id: str) -> tuple[dict[str, str], list[dict[str, Any]]] | None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN")
+            customer = conn.execute(
+                "SELECT customer_id AS id, name, contact FROM customers WHERE customer_id = ?", (customer_id,)
+            ).fetchone()
+            if customer is None:
+                return None
+            return dict(customer), self._active_rows(conn, browser=True, customer_id=customer_id)
+
+    def export_state(self) -> dict[str, Any]:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN")
+            return build_export(conn)
 
     def restock(self, key: str, quantity: int | Decimal) -> tuple[HTTPStatus, dict[str, str | int]]:
         # Compare exact decoded string values, including escaped surrogates.
@@ -383,7 +446,7 @@ class ReservationStore:
         row = conn.execute(
             "SELECT r.reservation_id AS id, COALESCE(r.current_key, r.reservation_key) AS key, "
             "r.reservation_key AS original_key, r.current_quantity AS quantity, r.cancelled, "
-            "r.resource_id, r.booking_day "
+            "r.resource_id, r.booking_day, r.customer_id "
             f"FROM {source} WHERE {match} = ?",
             (selector,),
         ).fetchone()
@@ -404,7 +467,11 @@ class ReservationStore:
 
     @staticmethod
     def _active_rows(
-        conn: sqlite3.Connection, resource_id: str | None = None, *, browser: bool = False
+        conn: sqlite3.Connection,
+        resource_id: str | None = None,
+        *,
+        browser: bool = False,
+        customer_id: str | None = None,
     ) -> list[dict[str, Any]]:
         # Read reservation rows directly: historical aliases are not extra bookings.
         query = (
@@ -420,7 +487,10 @@ class ReservationStore:
         params = ()
         if resource_id is not None:
             query += " AND r.resource_id = ?"
-            params = (resource_id,)
+            params += (resource_id,)
+        if customer_id is not None:
+            query += " AND r.customer_id = ?"
+            params += (customer_id,)
         rows = conn.execute(query, params)
         return [dict(row, quantity=int(row["quantity"])) for row in rows]
 
@@ -428,10 +498,10 @@ class ReservationStore:
         with closing(self._connect()) as conn:
             return self._active_rows(conn)
 
-    def booking_overview(self) -> tuple[int, list[dict[str, Any]]]:
+    def booking_overview(self) -> tuple[int, list[dict[str, Any]], list[dict[str, str]]]:
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN")
-            return self._stock(conn), self._active_rows(conn, browser=True)
+            return self._stock(conn), self._active_rows(conn, browser=True), self._customers(conn)
 
     @staticmethod
     def _history(
@@ -474,6 +544,11 @@ class ReservationStore:
                     "SELECT name FROM resources WHERE resource_id = ?", (row["resource_id"],)
                 ).fetchone()
                 row["resource_name"] = resource["name"]
+            if row["customer_id"] is not None:
+                customer = conn.execute(
+                    "SELECT name FROM customers WHERE customer_id = ?", (row["customer_id"],)
+                ).fetchone()
+                row["customer_name"] = customer["name"]
             return row, self._history(conn, reservation_id) or []
 
     @staticmethod
@@ -650,26 +725,38 @@ class ReservationStore:
             }
 
     def reserve(
-        self, key: str, quantity: int, resource_id: str | None = None, *, day: str | None = None
+        self,
+        key: str,
+        quantity: int,
+        resource_id: str | None = None,
+        *,
+        day: str | None = None,
+        customer_id: str | None = None,
     ) -> tuple[HTTPStatus, str]:
         if resource_id is None and day is not None:
             raise ValueError("default inventory is undated")
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
-                "SELECT r.reservation_id, r.quantity, r.cancelled, r.resource_id, r.booking_day "
+                "SELECT r.reservation_id, r.quantity, r.cancelled, r.resource_id, r.booking_day, r.customer_id "
                 "FROM creation_bindings AS b JOIN reservations AS r ON r.reservation_id = b.reservation_id "
                 "WHERE b.key = ?",
                 (key,),
             ).fetchone()
+            if existing is not None and existing["cancelled"]:
+                raise ValueError("cancelled")
+            if customer_id is not None and conn.execute(
+                "SELECT 1 FROM customers WHERE customer_id = ?", (customer_id,)
+            ).fetchone() is None:
+                raise ValueError("unknown customer")
             if existing is not None:
-                if existing["cancelled"]:
-                    raise ValueError("cancelled")
                 # Legacy requests omit the target and can replay any binding.
                 target_matches = resource_id is None or (
                     (existing["resource_id"], existing["booking_day"]) == (resource_id, day)
                 )
                 if target_matches and int(existing["quantity"]) == quantity:
+                    if customer_id is not None and customer_id != existing["customer_id"]:
+                        raise ValueError("customer mismatch")
                     return HTTPStatus.OK, str(existing["reservation_id"])
                 raise ValueError("conflicting payload")
 
@@ -683,9 +770,9 @@ class ReservationStore:
             stored = _stored_units(quantity)
             conn.execute(
                 "INSERT INTO reservations "
-                "(reservation_key, quantity, current_quantity, reservation_id, resource_id, booking_day) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (key, stored, stored, reservation_id, resource_id, day),
+                "(reservation_key, quantity, current_quantity, reservation_id, resource_id, booking_day, customer_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (key, stored, stored, reservation_id, resource_id, day, customer_id),
             )
             conn.execute(
                 "INSERT INTO creation_bindings (key, reservation_id) VALUES (?, ?)",
@@ -725,6 +812,17 @@ class Handler(BaseHTTPRequestHandler):
         body = page.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _download_export(self) -> None:
+        # ASCII escaping preserves exact keys, including escaped lone surrogates.
+        body = (json.dumps(store().export_state(), indent=2, ensure_ascii=True) + "\n").encode("utf-8")
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Disposition", 'attachment; filename="inventory-bookings.json"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -789,6 +887,7 @@ class Handler(BaseHTTPRequestHandler):
             fields = self._read_booking_fields()
             key, = fields.get("key", [])
             submitted_quantity, = fields.get("quantity", [])
+            customer_id, = fields.get("customer_id", [""])
         except (ValueError, OverflowError):
             refuse("form")
             return
@@ -812,9 +911,27 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
-            status, reservation_id = store().reserve(key, quantity, resource_id, day=day)
+            status, reservation_id = store().reserve(
+                key, quantity, resource_id, day=day, customer_id=customer_id or None
+            )
         except ValueError as error:
-            refuse(web.creation_refusal(str(error)))
+            code = web.creation_refusal(str(error))
+            if code in {"customer", "customer-mismatch"}:
+                # Keep the draft in the response so the operator can correct the
+                # selection without retyping the key or putting it in the URL.
+                draft = {"key": key, "quantity": submitted_quantity, "customer_id": customer_id}
+                query = urlencode({"error": code})
+                if resource_id is None:
+                    page = web.overview(*store().booking_overview(), query=query, draft=draft)
+                else:
+                    snapshot = store().resource_overview(resource_id, day)
+                    if snapshot is None:
+                        self._send_html(HTTPStatus.NOT_FOUND, web.resource_not_found())
+                        return
+                    page = web.resource_detail(resource_id, *snapshot, day=day, query=query, draft=draft)
+                self._send_html(HTTPStatus.CONFLICT, page)
+            else:
+                refuse(code)
             return
         result = "created" if status == HTTPStatus.CREATED else "replayed"
         self._see_other(web.booking_url(reservation_id) + "?result=" + result)
@@ -835,6 +952,39 @@ class Handler(BaseHTTPRequestHandler):
             return
         resource_id = store().add_resource(name, capacity)
         self._see_other(web.resource_url(resource_id) + "?result=added")
+
+    def _save_customer(self, customer_id: str | None) -> None:
+        name, contact = "", ""
+        try:
+            fields = self._read_booking_fields()
+            name, = fields.get("name", [])
+            contact, = fields.get("contact", [""])
+        except (ValueError, OverflowError):
+            error = "Submit a name and optional contact details using the form."
+        else:
+            error = None if name.strip() else "Enter a customer name."
+
+        if error is not None:
+            draft = {"name": name, "contact": contact}
+            if customer_id is None:
+                page = web.customers(store().list_customers(), draft=draft, error=error)
+            elif (snapshot := store().customer_overview(customer_id)) is not None:
+                page = web.customer_detail(*snapshot, query="", draft=draft, error=error)
+            else:
+                self._send_html(HTTPStatus.NOT_FOUND, web.customer_not_found())
+                return
+            self._send_html(HTTPStatus.BAD_REQUEST, page)
+            return
+
+        if customer_id is None:
+            customer_id = store().add_customer(name, contact)
+            result = "added"
+        elif store().update_customer(customer_id, name, contact):
+            result = "updated"
+        else:
+            self._send_html(HTTPStatus.NOT_FOUND, web.customer_not_found())
+            return
+        self._see_other(web.customer_url(customer_id) + "?result=" + result)
 
     def _manage_booking_or_stock(self, action: str, identifier: str | None = None) -> None:
         target = web.OPERATOR if identifier is None else web.booking_url(identifier)
@@ -915,6 +1065,32 @@ class Handler(BaseHTTPRequestHandler):
         if path == web.OPERATOR:
             self._send_html(HTTPStatus.OK, web.operator(store().get_stock(), query=url.query))
             return
+        if path == web.EXPORT:
+            self._download_export()
+            return
+        if path == web.EXPORT_GUIDE:
+            self._send_html(HTTPStatus.OK, web.export_guide())
+            return
+        if path == web.UTILIZATION:
+            try:
+                day = _query_day(url.query, default=date.today().isoformat())
+                if day is None:
+                    raise ValueError("a report day is required")
+            except ValueError:
+                self._send_html(HTTPStatus.BAD_REQUEST, web.utilization(None, []))
+            else:
+                self._send_html(HTTPStatus.OK, web.utilization(day, store().list_resources(day)))
+            return
+        if path == web.CUSTOMERS:
+            self._send_html(HTTPStatus.OK, web.customers(store().list_customers()))
+            return
+        if (customer_id := web.customer_id(path)) is not None:
+            snapshot = store().customer_overview(customer_id)
+            if snapshot is None:
+                self._send_html(HTTPStatus.NOT_FOUND, web.customer_not_found())
+            else:
+                self._send_html(HTTPStatus.OK, web.customer_detail(*snapshot, query=url.query))
+            return
         resource_id = web.resource_id(path)
         if path == web.CATALOG or resource_id is not None:
             try:
@@ -971,6 +1147,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         url = urlparse(self.path)
         path = url.path
+        if path == web.CUSTOMERS:
+            self._save_customer(None)
+            return
+        if (customer_id := web.customer_id(path)) is not None:
+            self._save_customer(customer_id)
+            return
         if path == web.CATALOG:
             self._add_resource()
             return

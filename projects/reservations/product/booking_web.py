@@ -10,6 +10,10 @@ from urllib.parse import parse_qs, quote, unquote
 BOOKINGS = "/bookings"
 OPERATOR = "/operator"
 CATALOG = "/resources"
+CUSTOMERS = "/customers"
+UTILIZATION = OPERATOR + "/utilization"
+EXPORT = OPERATOR + "/export"
+EXPORT_GUIDE = EXPORT + "/guide"
 BOOKING_ACTIONS = ("release", "extend", "transfer")
 STOCK_ACTIONS = ("restock", "withdraw")
 RESOURCE_LIST_TITLE = "All active bookings for this resource (all dates and undated)"
@@ -29,7 +33,15 @@ def booking_url(identifier: str) -> str:
 
 
 def resource_id(path: str) -> str | None:
-    prefix = CATALOG + "/"
+    return _record_id(path, CATALOG)
+
+
+def customer_id(path: str) -> str | None:
+    return _record_id(path, CUSTOMERS)
+
+
+def _record_id(path: str, collection: str) -> str | None:
+    prefix = collection + "/"
     if path.startswith(prefix):
         segment = path[len(prefix):]
         if len(segment) == 32 and all(c in "0123456789abcdef" for c in segment):
@@ -39,6 +51,10 @@ def resource_id(path: str) -> str | None:
 
 def resource_url(identifier: str) -> str:
     return CATALOG + "/" + quote(identifier, safe="")
+
+
+def customer_url(identifier: str) -> str:
+    return CUSTOMERS + "/" + quote(identifier, safe="")
 
 
 def _day_url(url: str, day: str | None) -> str:
@@ -70,26 +86,58 @@ def _page(title: str, content: str) -> str:
   <title>{escape(title)} · Inventory bookings</title>
   <style>
     * {{ box-sizing: border-box; }}
-    body {{ margin: 0; font: 1rem/1.5 system-ui, sans-serif; background: #f4f7fa; color: #152534; }}
-    main, nav {{ margin: auto; max-width: 46rem; padding: 1rem; }}
-    header {{ background: #142f43; }}
-    header a {{ color: #fff; font-weight: 650; }}
-    h1, h2 {{ line-height: 1.2; }}
-    a {{ color: #075985; }}
-    section {{ margin-block: 1rem; padding: 1rem; background: #fff; border: 1px solid #c7d5e0; border-radius: .5rem; }}
-    section h2 {{ margin-top: 0; }}
-    label {{ display: block; font-weight: 600; margin-top: .75rem; }}
-    input, button {{ font: inherit; padding: .5rem .75rem; border-radius: .3rem; }}
-    input {{ display: block; width: 100%; max-width: 26rem; border: 1px solid #637789; }}
-    button {{ border: 1px solid transparent; background: #075985; color: #fff; cursor: pointer; }}
-    form button {{ margin-top: 1rem; }}
-    :focus-visible {{ outline: 3px solid #936000; outline-offset: 3px; }}
-    .error {{ color: #8b1e15; font-weight: 650; }}
+    :root {{ color-scheme: light; --ink: #172d35; --muted: #4a6066; --accent: #06665a;
+             --border: #cbd9d7; --paper: #fff; --background: #f2f6f5; }}
+    body {{ margin: 0; font: 1rem/1.55 system-ui, sans-serif; background: var(--background); color: var(--ink); }}
+    main, nav {{ margin: auto; max-width: 68rem; padding-inline: clamp(1rem, 4vw, 2.5rem); }}
+    main {{ padding-block: 1.75rem 3rem; }}
+    header {{ background: #142f35; border-bottom: 4px solid #53b5a2; }}
+    header a {{ display: inline-block; padding-block: .9rem; color: white; font-weight: 700; text-decoration: none; }}
+    h1, h2 {{ line-height: 1.2; overflow-wrap: anywhere; }}
+    h1 {{ font-size: clamp(1.85rem, 4vw, 2.55rem); letter-spacing: -.035em; margin: 0 0 1.2rem; }}
+    h2 {{ font-size: 1.2rem; margin-block: 0 .65rem; }}
+    p {{ margin-block: .55rem .85rem; }}
+    a {{ color: var(--accent); text-underline-offset: .18em; }}
+    a:hover {{ text-decoration-thickness: .14em; }}
+    .card {{ margin-block: 1rem; padding: clamp(1rem, 3vw, 1.5rem); background: var(--paper);
+             border: 1px solid var(--border); border-radius: .7rem; }}
+    .card > :last-child {{ margin-bottom: 0; }}
+    .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }}
+    .grid > .card {{ margin-block: 0; min-width: 0; }}
+    .links {{ display: flex; flex-wrap: wrap; gap: .55rem 1.25rem; align-items: center; }}
+    .links a {{ font-weight: 650; }}
+    .muted, .help {{ color: var(--muted); }}
+    .help {{ font-size: .925rem; }}
+    .availability {{ margin-top: 0; font-variant-numeric: tabular-nums; }}
+    .availability strong {{ font-size: 1.7rem; line-height: 1.2; color: var(--ink); }}
+    label {{ display: block; font-weight: 650; margin-top: .75rem; margin-bottom: .2rem; }}
+    input, select, button {{ font: inherit; padding: .55rem .7rem; border-radius: .4rem; }}
+    input:not([type=hidden]), select {{ display: block; width: 100%; max-width: 28rem; min-width: 0; color: var(--ink);
+                                      border: 1px solid #728787; background: white; }}
+    button {{ border: 1px solid transparent; background: var(--accent); color: white; font-weight: 650; cursor: pointer; }}
+    button:hover {{ background: #054b44; }}
+    form button {{ margin-top: .85rem; }}
+    .danger {{ background: white; border-color: #9c3d34; color: #8b1e15; }}
+    .danger:hover {{ background: #fbeeea; }}
+    :focus-visible {{ outline: 3px solid #946100; outline-offset: 3px; }}
+    header :focus-visible {{ outline-color: #ffce77; }}
+    .error, .notice {{ border-radius: .4rem; padding: .65rem .85rem; }}
+    .error {{ background: #fceeea; color: #85271f; border-left: 4px solid #a0372e; }}
+    .notice {{ background: #e4f3ed; color: #155347; border-left: 4px solid #20806d; }}
     .facts {{ margin: 0; }}
-    .facts dt {{ font-weight: 650; }}
-    .facts dd {{ margin: 0 0 .5rem; }}
+    .facts dt {{ font-weight: 650; color: var(--muted); }}
+    .facts dd {{ margin: 0 0 .6rem; }}
+    .records {{ margin: .5rem 0 0; padding: 0; list-style: none; }}
+    .records li {{ border-top: 1px solid var(--border); padding-block: .75rem; margin: 0; }}
+    .records li:last-child {{ padding-bottom: 0; }}
+    .record-info {{ display: flex; flex-wrap: wrap; gap: .2rem 1rem; color: var(--muted); }}
+    .record-title {{ font-weight: 675; }}
+    .date-form {{ display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; margin-bottom: .75rem; }}
+    .date-form button {{ margin: 0; }}
+    .meter {{ background: #dee9e6; border-radius: 1rem; height: .45rem; overflow: hidden; margin-top: .45rem; }}
+    .meter span {{ display: block; height: 100%; background: var(--accent); }}
     li + li {{ margin-top: .65rem; }}
-    bdi, dd, [data-booking="quantity"], [data-booking="available"] {{ overflow-wrap: anywhere; }}
+    bdi, dd, code, .records li, [data-booking="quantity"], [data-booking="available"] {{ overflow-wrap: anywhere; }}
     bdi {{ white-space: pre-wrap; }}
   </style>
 </head>
@@ -133,25 +181,34 @@ _ERROR_MESSAGES = {
         "the original resource and date. For a new booking, use a new key."
     ),
     "stock": "There are not enough units available. Try a smaller quantity or retry when more units are available.",
+    "customer": "The selected customer could not be found. Choose an existing customer or select No customer.",
+    "customer-mismatch": "This key belongs to a booking with a different customer selection. Retry with the original customer or choose No customer to open the existing booking.",
     "creation": "The booking could not be created. Check your key and quantity and try again.",
 }
 
 
 def creation_refusal(reason: str) -> str:
-    code = {"cancelled": "cancelled", "conflicting payload": "conflict", "insufficient stock": "stock"}
+    code = {
+        "cancelled": "cancelled", "conflicting payload": "conflict", "insufficient stock": "stock",
+        "unknown customer": "customer", "customer mismatch": "customer-mismatch",
+    }
     return code.get(reason, "creation")
 
 
 def _availability(available: int) -> str:
-    return f'<p><strong data-booking="available">{available}</strong> units available</p>'
+    return f'<p class="availability"><strong data-booking="available">{available}</strong> units available</p>'
 
 
 def _operator_link() -> str:
-    return f'<a href="{OPERATOR}" data-booking="operator">Manage available stock</a>'
+    return f'<a href="{OPERATOR}" data-booking="operator">Inventory operations</a>'
 
 
 def _catalog_link(day: str | None = None) -> str:
     return f'<a href="{_day_url(CATALOG, day)}" data-booking="catalog">Resource catalog</a>'
+
+
+def _customers_link() -> str:
+    return f'<a href="{CUSTOMERS}" data-booking="customers">Customers</a>'
 
 
 def _resource_name(booking) -> str:
@@ -166,12 +223,12 @@ def _listing(bookings, *, title: str = "Active bookings") -> str:
         resource = _text_fact("resource-name", _resource_name(booking))
         date_label = _date_fact(booking["booking_day"])
         rows.append(f'''<li data-booking="row">
-          <a href="{url}" data-booking="open">{_key(booking['key'])}</a>
-          · <span data-booking="quantity">{booking['quantity']}</span> held
-          · {resource} · {date_label}
+          <a href="{url}" class="record-title" data-booking="open">{_key(booking['key'])}</a>
+          <div class="record-info"><span><span data-booking="quantity">{booking['quantity']}</span> units held</span>
+          <span>{resource}</span><span>{date_label}</span></div>
         </li>''')
-    listing = "<ul>" + "\n".join(rows) + "</ul>" if rows else "<p>No active bookings yet.</p>"
-    return f'''<section data-booking="list">
+    listing = '<ul class="records">' + "\n".join(rows) + "</ul>" if rows else "<p>No active bookings.</p>"
+    return f'''<section class="card" data-booking="list">
       <h2>{title}</h2>
       {listing}
     </section>'''
@@ -181,44 +238,71 @@ def _error(message: str | None) -> str:
     return f'<p class="error" data-booking="error" role="alert">{escape(message)}</p>' if message else ""
 
 
+def _notice(message: str | None) -> str:
+    return f'<p class="notice" data-booking="notice" role="status">{escape(message)}</p>' if message else ""
+
+
+def _customer_select(customers, selected: str) -> str:
+    options = ['<option value="">No customer</option>']
+    for customer in customers:
+        identifier = customer["id"]
+        label = customer["name"]
+        if customer["contact"]:
+            label += " · " + customer["contact"]
+        selection = " selected" if selected == identifier else ""
+        options.append(f'<option value="{identifier}"{selection}>{escape(label)}</option>')
+    return f'''<label for="create-customer">Customer (optional)</label>
+        <select id="create-customer" name="customer_id" data-booking="customer">{''.join(options)}</select>'''
+
+
 def _create_form(
-    url: str, title: str, query: str, *, named: bool = False, day: str | None = None
+    url: str, title: str, query: str, customers, *, named: bool = False, day: str | None = None, draft=None
 ) -> str:
-    error = parse_qs(query).get("error", [""])[0]
+    fields = parse_qs(query)
+    error = fields.get("error", [""])[0]
+    draft = draft or {}
+    selected = draft.get("customer_id", fields.get("customer", [""])[0])
+    key = _attribute(draft.get("key", ""))
+    quantity = _attribute(draft.get("quantity", ""))
     date_field = f'''<label for="create-date">Booking date (optional; blank means undated)</label>
         <input id="create-date" name="date" type="date" data-booking="date" value="{day or ''}">''' if named else ""
     retry_target = " and the original date (or leave it blank if undated)" if named else ""
     return f'''
-    <section>
+    <section class="card" id="create-booking">
       <h2>{title}</h2>
-      <p id="retry-help">Choose a key you can keep. To retry a booking, use the same key and original quantity{retry_target}.</p>
+      <p class="help" id="retry-help">Choose a key you can keep. To retry a booking, use the same key and original quantity{retry_target}.</p>
       {_error(_ERROR_MESSAGES.get(error))}
       <form method="post" action="{escape(_day_url(url, day))}" data-booking="create">
         <label for="create-key">Booking key</label>
         <input id="create-key" name="key" data-booking="key" type="text"
-               required spellcheck="false" autocapitalize="none" aria-describedby="retry-help">
+               required spellcheck="false" autocapitalize="none" aria-describedby="retry-help" value="{key}">
         <label for="create-quantity">Quantity</label>
         <input id="create-quantity" name="quantity" data-booking="quantity" type="text"
-               required inputmode="numeric" pattern="[0-9]+">
+               required inputmode="numeric" pattern="[0-9]+" value="{quantity}">
         {date_field}
+        {_customer_select(customers, selected)}
         <button type="submit">Create booking</button>
       </form>
     </section>'''
 
 
-def overview(available, bookings, *, query: str) -> str:
+def overview(available, bookings, customers, *, query: str, draft=None) -> str:
     return _page("Book inventory", f'''
-    <h2>Default inventory</h2>
-    {_availability(available)}
-    <p>{_operator_link()} · {_catalog_link()}</p>
-    {_create_form(BOOKINGS, "Create a booking from default inventory", query)}
-    {_listing(bookings, title="All active bookings")}''')
+    <section class="card">
+      <h2>Default inventory</h2>
+      {_availability(available)}
+      <div class="links">{_catalog_link()} {_customers_link()} {_operator_link()}</div>
+    </section>
+    <div class="grid">
+      {_create_form(BOOKINGS, "Create a default inventory booking", query, customers, draft=draft)}
+      {_listing(bookings, title="All active bookings")}
+    </div>''')
 
 
 def _date_picker(url: str, day: str | None) -> str:
-    return f'''<form method="get" action="{url}" data-booking="date-view">
-      <label for="view-date">Availability date (optional)</label>
-      <input id="view-date" name="date" type="date" data-booking="date" value="{day or ''}">
+    return f'''<form method="get" action="{url}" data-booking="date-view" class="date-form">
+      <div><label for="view-date">Availability date (optional)</label>
+      <input id="view-date" name="date" type="date" data-booking="date" value="{day or ''}"></div>
       <button type="submit">View availability</button>
     </form>
     <p><a href="{url}" data-booking="date-view" data-booking-value="undated">View undated availability</a></p>'''
@@ -241,7 +325,7 @@ def catalog(resources, *, day: str | None, query: str) -> str:
           · Capacity: <span data-booking="capacity">{resource['capacity']}</span>
           · Available: <span data-booking="available">{resource['available']}</span>
         </li>''')
-    listing = "<ul>" + "\n".join(rows) + "</ul>" if rows else "<p>No named resources yet.</p>"
+    listing = '<ul class="records">' + "\n".join(rows) + "</ul>" if rows else "<p>No named resources yet.</p>"
     message = {
         "error=form": "Submit one name and one capacity using the form.",
         "error=name": "Enter a name that is not blank.",
@@ -249,13 +333,13 @@ def catalog(resources, *, day: str | None, query: str) -> str:
     }.get(query)
     return _page("Resource catalog", f'''
     <p>Each named resource has its own inventory, separate from the default inventory.</p>
-    <section data-booking="catalog">
+    <section class="card" data-booking="catalog">
       <h2>Named resources</h2>
       <p>Availability for: {_date_fact(day)}</p>
       {_date_picker(CATALOG, day)}
       {listing}
     </section>
-    <section>
+    <section class="card">
       <h2>Add a resource</h2>
       {_error(message)}
       <form method="post" action="{CATALOG}" data-booking="add-resource">
@@ -269,8 +353,9 @@ def catalog(resources, *, day: str | None, query: str) -> str:
     </section>''')
 
 
-def resource_detail(identifier: str, name: str, available: int, bookings, *, day: str | None, query: str) -> str:
-    notice = '<p data-booking="notice" role="status">Resource added.</p>' if query == "result=added" else ""
+def resource_detail(identifier: str, name: str, available: int, bookings, customers, *, day: str | None,
+                    query: str, draft=None) -> str:
+    notice = _notice("Resource added.") if query == "result=added" else ""
     url = resource_url(identifier) + BOOKINGS
     # Keep the legacy undated resource summary separate from the booking-row facts.
     listing = (_listing(bookings, title=RESOURCE_LIST_TITLE) if day is not None else
@@ -279,11 +364,16 @@ def resource_detail(identifier: str, name: str, available: int, bookings, *, day
     <p>{_catalog_link(day)}</p>
     {notice}
     <section data-booking="resource-details">
-      <h2>{_text_fact("resource-name", name)}</h2>
-      <p>Availability for: {_date_fact(day)}</p>
-      {_availability(available)}
-      {_create_form(url, "Create a booking for this resource", query, named=True, day=day)}
-      {listing}
+      <div class="card">
+        <h2>{_text_fact("resource-name", name)}</h2>
+        <p>Availability for {_date_fact(day)}</p>
+        {_availability(available)}
+        {listing if day is None else ''}
+      </div>
+      <div class="grid">
+        {_create_form(url, "Create a booking for this resource", query, customers, named=True, day=day, draft=draft)}
+        {listing if day is not None else ''}
+      </div>
     </section>''')
 
 
@@ -299,6 +389,65 @@ def resource_not_found() -> str:
     return _page("Resource not found", f'''
     {_error("No resource matches this link. Choose a resource from the catalog to continue.")}
     <p>{_catalog_link()}</p>''')
+
+
+def _customer_form(url: str, values, *, editing: bool, error: str | None) -> str:
+    heading, button = ("Edit information", "Save changes") if editing else ("Add a customer", "Create customer")
+    return f'''
+    <section class="card">
+      <h2>{heading}</h2>
+      {_error(error)}
+      <form method="post" action="{url}">
+        <label for="customer-name">Name</label>
+        <input id="customer-name" name="name" type="text" required value="{_attribute(values.get('name', ''))}">
+        <label for="customer-contact">Contact details (optional)</label>
+        <input id="customer-contact" name="contact" type="text" value="{_attribute(values.get('contact', ''))}"
+               aria-describedby="contact-help">
+        <p id="contact-help" class="help">Enter an email address or phone number.</p>
+        <button type="submit">{button}</button>
+      </form>
+    </section>'''
+
+
+def customers(records, *, draft=None, error: str | None = None) -> str:
+    rows = []
+    for customer in records:
+        contact = f'<div class="muted">{_text_fact("contact", customer["contact"])}</div>' if customer["contact"] else ""
+        rows.append(f'''<li>
+          <a class="record-title" href="{customer_url(customer['id'])}">{_text_fact('customer-name', customer['name'])}</a>
+          {contact}
+        </li>''')
+    listing = '<ul class="records">' + "\n".join(rows) + "</ul>" if rows else "<p>No customers yet.</p>"
+    return _page("Customers", f'''
+    <div class="grid">
+      <section class="card" aria-label="Customer directory">{listing}</section>
+      {_customer_form(CUSTOMERS, draft or {}, editing=False, error=error)}
+    </div>''')
+
+
+def customer_detail(customer, bookings, *, query: str, draft=None, error: str | None = None) -> str:
+    identifier = customer["id"]
+    name = _text_fact("customer-name", customer["name"])
+    contact = _text_fact("contact", customer["contact"]) if customer["contact"] else "No contact details"
+    message = {"result=added": "Customer created.", "result=updated": "Customer information saved."}.get(query)
+    return _page("Customer profile", f'''
+    <p>{_customers_link()}</p>
+    {_notice(message)}
+    <section class="card">
+      <h2>{name}</h2>
+      <p>{contact}</p>
+      <p class="links"><a href="/?customer={identifier}#create-booking">Book from default inventory</a></p>
+    </section>
+    <div class="grid">
+      {_listing(bookings, title="Active bookings for this customer")}
+      {_customer_form(customer_url(identifier), customer if draft is None else draft, editing=True, error=error)}
+    </div>''')
+
+
+def customer_not_found() -> str:
+    return _page("Customer not found", f'''
+    {_error("No customer matches this link. Choose a customer from the directory.")}
+    <p>{_customers_link()}</p>''')
 
 
 _OPERATIONS = {
@@ -321,10 +470,14 @@ def detail(booking, history, *, query: str) -> str:
         target = _day_url(resource_url(booking["resource_id"]), booking["booking_day"])
         name = _text_fact("resource-name", booking["resource_name"])
         resource = f'<a href="{target}" data-booking="resource-open">{name}</a>'
+    customer = "No customer"
+    if booking["customer_id"] is not None:
+        name = _text_fact("customer-name", booking["customer_name"])
+        customer = f'<a href="{customer_url(booking["customer_id"])}">{name}</a>'
     cancel = "" if cancelled else f'''
       <form method="post" action="{escape(booking_url(identifier))}/cancel" data-booking="cancel">
         <p>Cancelling returns all units held when the request is processed.</p>
-        <button type="submit">Cancel this booking</button>
+        <button class="danger" type="submit">Cancel this booking</button>
       </form>'''
     events = []
     for event in history:
@@ -337,29 +490,31 @@ def detail(booking, history, *, query: str) -> str:
     timeline = "<ol>" + "\n".join(events) + "</ol>" if events else "<p>No recorded events for this booking.</p>"
     message = {
         "result=created": "Booking created.",
-        "result=replayed": "This booking already existed. No units were added by this submission.",
+        "result=replayed": "This booking already existed. The submission kept its original customer association and made no change to the booking.",
         "result=cancelled": "Booking is cancelled. Its held units have been returned." if cancelled else "",
     }.get(query)
-    notice = f'<p data-booking="notice">{escape(message)}</p>' if message else ""
     return _page("Booking details", f'''
-    {notice}
+    {_notice(message)}
     {_management_feedback(query, BOOKING_ACTIONS)}
-    <section data-booking="details">
+    <div class="grid">
+    <section class="card" data-booking="details">
       <h2>Booking facts</h2>
       <dl class="facts">
         <dt>Booking ID</dt><dd data-booking="id">{escape(identifier)}</dd>
         <dt>Resource</dt><dd>{resource}</dd>
         <dt>Date</dt><dd>{_date_fact(booking['booking_day'])}</dd>
+        <dt>Customer</dt><dd>{customer}</dd>
         <dt>Current key</dt><dd>{_key(booking['key'])}</dd>
         <dt>Status</dt><dd data-booking="status" data-booking-value="{status}">{status.capitalize()}</dd>
         <dt>{label}</dt><dd data-booking="quantity">{booking['quantity']}</dd>
       </dl>
       {cancel}
     </section>
-    <section data-booking="history">
+    <section class="card" data-booking="history">
       <h2>Booking history</h2>
       {timeline}
     </section>
+    </div>
     {"" if cancelled else _booking_actions(booking)}''')
 
 
@@ -410,16 +565,16 @@ def management_result(status: HTTPStatus, operation: str, reply: dict[str, str |
 def _management_feedback(query: str, operations: tuple[str, ...]) -> str:
     name, _, value = query.partition("=")
     if name == "error" and (message := _MANAGEMENT_ERRORS.get(value)):
-        return f'<p class="error" data-booking="error" role="alert">{escape(message)}</p>'
+        return _error(message)
     if name == "result" and value in operations:
-        return f'<p data-booking="notice" role="status">{_MANAGEMENT_NOTICES[value]}</p>'
+        return _notice(_MANAGEMENT_NOTICES[value])
     return ""
 
 
 def _quantity_form(url: str, action: str) -> str:
     title, quantity_label, button = _QUANTITY_ACTIONS[action]
     return f'''
-    <section>
+    <section class="card">
       <h2>{title}</h2>
       <form method="post" action="{escape(url)}/{action}" data-booking="{action}">
         <label for="{action}-key">Request key</label>
@@ -433,35 +588,138 @@ def _quantity_form(url: str, action: str) -> str:
     </section>'''
 
 
-_REQUEST_HELP = '''<p id="request-help">Choose a new request key for each new request.
+_REQUEST_HELP = '''<p id="request-help" class="help">Choose a new request key for each new request.
   To retry without applying it twice, use the same action, request key and quantity.</p>'''
 
 
 def operator(available: int, *, query: str) -> str:
-    return _page("Manage available stock", f'''
+    return _page("Inventory operations", f'''
     {_management_feedback(query, STOCK_ACTIONS)}
-    {_availability(available)}
-    <p>Restocking and withdrawing change only available units in the default inventory, not units held in bookings.</p>
-    <p>{_catalog_link()}</p>
+    <section class="card">
+      <h2>Default inventory</h2>
+      {_availability(available)}
+      <p>Restock or withdraw available units from this pool.</p>
+      <div class="links">
+        {_catalog_link()}
+        <a href="{UTILIZATION}" data-booking="utilization">Resource utilization</a>
+        <a href="{EXPORT}" download data-booking="export">Download full state</a>
+        <a href="{EXPORT_GUIDE}">Export format</a>
+      </div>
+    </section>
     {_REQUEST_HELP}
-    {_quantity_form(OPERATOR, "restock")}
-    {_quantity_form(OPERATOR, "withdraw")}''')
+    <div class="grid">
+      {_quantity_form(OPERATOR, "restock")}
+      {_quantity_form(OPERATOR, "withdraw")}
+    </div>''')
+
+
+def utilization(day: str | None, resources) -> str:
+    rows = []
+    for resource in resources:
+        capacity = resource["capacity"]
+        used = capacity - resource["available"]
+        fill = used * 100 // capacity if capacity else 0
+        name = _text_fact("resource-name", resource["name"])
+        target = _day_url(resource_url(resource["resource_id"]), day)
+        empty = " · No capacity" if capacity == 0 else " · Idle" if used == 0 else ""
+        rows.append(f'''<li data-booking="resource-row">
+          <a class="record-title" href="{target}" data-booking="resource-open">{name}</a>
+          <div><strong data-booking="used">{used}</strong> of <span data-booking="capacity">{capacity}</span>
+            units booked{empty}</div>
+          <div class="meter" aria-hidden="true"><span style="width: {fill}%"></span></div>
+        </li>''')
+    if day is None:
+        report = _error("Choose a valid calendar day to view utilization.")
+    else:
+        listing = '<ul class="records">' + "\n".join(rows) + "</ul>" if rows else "<p>No named resources yet.</p>"
+        report = f'<h2>Booked units on {_date_fact(day)}</h2>{listing}'
+    return _page("Resource utilization", f'''
+    <p>{_operator_link()}</p>
+    <section class="card">
+      <form method="get" action="{UTILIZATION}" class="date-form" data-booking="date-view">
+        <div><label for="report-date">Report date</label>
+        <input id="report-date" name="date" type="date" data-booking="date" value="{day or ''}" required></div>
+        <button type="submit">View utilization</button>
+      </form>
+      {report}
+    </section>''')
+
+
+def export_guide() -> str:
+    return _page("Full-state export format", f'''
+    <p class="links">{_operator_link()} <a href="{EXPORT}" download data-booking="export">Download full state</a></p>
+    <section class="card">
+      <h2>Decode the download</h2>
+      <p>The download is one UTF-8 JSON object with <code>format</code> set to <code>inventory-bookings</code>
+        and <code>version</code> set to <code>1</code>. It represents one committed snapshot.</p>
+      <p>Read unit counts as exact integers. JSON string escapes preserve keys, including significant whitespace.
+        Some operation keys accepted by the API may contain escaped unpaired UTF-16 surrogates. Use a decoder
+        that preserves these escapes as string values.</p>
+    </section>
+    <section class="card">
+      <h2>Inventory, people and bookings</h2>
+      <ul>
+        <li><code>inventory.default.remaining</code> is the available stock in the undated default pool.
+          Its total is this value plus the held units of its active bookings.</li>
+        <li><code>resources</code> lists every named resource with its <code>id</code>, <code>name</code>,
+          <code>capacity</code> and <code>undated_remaining</code>. A named resource’s availability for a day
+          is its capacity minus the quantities of its active bookings on that day.</li>
+        <li><code>customers</code> lists every customer with their stable <code>id</code>, <code>name</code>
+          and <code>contact</code>. Empty contact details are an empty string.</li>
+        <li><code>bookings</code> lists every booking. Each has an <code>id</code>, <code>original_key</code>,
+          <code>original_quantity</code>, current <code>key</code>, <code>quantity</code> and <code>status</code>.
+          Quantity means units held for <code>active</code> bookings and units refunded for <code>cancelled</code>
+          bookings. <code>resource_id</code> and <code>customer_id</code> refer to the corresponding collections.
+          A null resource means the default pool, a null date means undated, and a null customer means unassigned.
+          Dates are Gregorian days in <code>YYYY-MM-DD</code> form.</li>
+        <li>Each booking’s <code>history</code> array is ordered by the recorded <code>sequence</code> across bookings.
+          Its <code>operation</code>, <code>key</code> and <code>quantity</code> give the event, the current creation key
+          and the resulting quantity at that event. A cancellation records the quantity refunded. History starts
+          when the service began recording it, so some older operations may be absent from this array.</li>
+        <li><code>bindings</code> maps every exact creation <code>key</code> to its <code>booking_id</code>, including
+          transferred aliases and keys for cancelled bookings.</li>
+      </ul>
+    </section>
+    <section class="card">
+      <h2>Original operation receipts</h2>
+      <p>Each record in <code>receipts</code> describes one successful operation. <code>operation</code> identifies
+        it, <code>booking_id</code> refers to a booking or is null for a stock operation, and <code>request</code>
+        gives its original inputs. <code>response</code> contains the original operation’s HTTP <code>status</code>
+        and JSON <code>body</code>. For browser submissions, these fields give the result of the corresponding
+        API operation.</p>
+      <ul>
+        <li><code>create</code> records the original key, quantity and pool and customer references
+          (<code>resource_id</code>, <code>date</code>, <code>customer_id</code>), with the same null meanings
+          as in bookings. Each first creation has one receipt. Aliases used for retries appear in bindings.</li>
+        <li><code>release</code>, <code>extend</code>, <code>restock</code> and <code>withdraw</code> record
+          their operation request key and quantity. Booking request keys are scoped to that booking and operation.
+          Stock request keys are global within their operation.</li>
+        <li><code>transfer</code> records <code>from_key</code> and <code>to_key</code> for the booking.
+          <code>cancel</code> has a null request because the booking ID is its only input.</li>
+      </ul>
+      <p>Receipt bodies retain the key, quantity or stock count returned at the original operation, including for
+        bookings that have since been cancelled. Failed attempts and duplicate retries have no entries.
+        Collection order is unspecified except for each booking’s history.</p>
+    </section>''')
 
 
 def _booking_actions(booking) -> str:
     url = booking_url(booking["id"])
     stock_help = (
-        f'<p>{_operator_link()} if you need more units for a top-up.</p>'
+        f'<p>To add default stock for a top-up, open {_operator_link()}.</p>'
         if booking["resource_id"] is None else
         '<p>Top-ups use only this resource’s available units. Check the resource above for availability.</p>'
     )
     return f'''
+    <section class="card">
     <h2>Manage this booking</h2>
     {_REQUEST_HELP}
     {stock_help}
+    </section>
+    <div class="grid">
     {_quantity_form(url, "release")}
     {_quantity_form(url, "extend")}
-    <section>
+    <section class="card">
       <h2>Transfer the booking key</h2>
       <p>This changes the current key shown above. The old key stays bound to this booking.</p>
       <form method="post" action="{escape(url)}/transfer" data-booking="transfer">
@@ -471,4 +729,5 @@ def _booking_actions(booking) -> str:
                required spellcheck="false" autocapitalize="none">
         <button type="submit">Transfer key</button>
       </form>
-    </section>'''
+    </section>
+    </div>'''
