@@ -27,7 +27,7 @@ class FrameworkAdmissionTests(unittest.TestCase):
         (source / "acceptance").mkdir(parents=True)
         (source / "acceptance/check.py").write_text("pass\n")
         contract = {
-            "checks": ["journey"], "runtime": "python@sha256:example",
+            "checks": ["journey"], "runtime": "python@sha256:example", "entry": "server.py",
             "maintainer_signers": "owner " + (directory / "owner.pub").read_text(),
         }
         (source / "contract.json").write_text(json.dumps(contract))
@@ -42,11 +42,12 @@ class FrameworkAdmissionTests(unittest.TestCase):
     def git(self, *args):
         return check_output(["git", *args], text=True).strip()
 
-    def candidate(self, filename, signer=None):
-        path = Path(filename)
-        path.parent.mkdir(exist_ok=True, parents=True)
-        path.write_text("# proposed change\n")
-        self.git("add", filename)
+    def candidate(self, filename, signer=None, *more):
+        for name in (filename, *more):
+            path = Path(name)
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text("# proposed change\n")
+            self.git("add", name)
         signing = ("-c", f"user.signingkey={signer}") if signer else ()
         self.git(*signing, "commit", "-qm", "candidate", "-S" if signer else "--no-gpg-sign")
         candidate = self.git("rev-parse", "HEAD")
@@ -92,3 +93,24 @@ class FrameworkAdmissionTests(unittest.TestCase):
         signed = self.candidate(f"{self.project}/product/server.py", self.key)
         with self.assertRaisesRegex(ValueError, "outside authorized scope"):
             inspect(self.project, self.base, signed, "framework")
+
+    def test_framework_signature_registers_only_a_genuinely_new_project(self):
+        files = ("projects/atlas/contract.json", "projects/atlas/acceptance/check.py", "projects/atlas/intent.md")
+        signed = self.candidate(*files[:1], self.key, *files[1:])
+        _, _, _, expected = inspect(self.project, self.base, signed, "framework")
+        self.assertEqual(expected["verifier"], self.git("rev-parse", f"{self.base}:codeos2/accept.py"))
+        with self.assertRaises(CalledProcessError):
+            inspect(self.project, self.base, self.candidate(*files[:1], None, *files[1:]), "framework")
+        for refused in (
+            (files[0], "codeos2/accept.py"),                       # registration mixed with framework change
+            (files[0], f"{self.project}/acceptance/extra.py"),     # registration mixed with an existing project
+            (files[0], "projects/other/contract.json"),            # two new projects at once
+            ("projects/atlas/acceptance/check.py",),               # no contract: not a project
+            (f"{self.project}/intent.md",),                        # existing project: not new
+        ):
+            with self.subTest(refused=refused), self.assertRaisesRegex(ValueError, "outside authorized scope"):
+                inspect(self.project, self.base, self.candidate(refused[0], self.key, *refused[1:]), "framework")
+
+    def test_signed_maintenance_can_evolve_project_intent(self):
+        signed = self.candidate(f"{self.project}/intent.md", self.key)
+        inspect(self.project, self.base, signed, "maintenance")

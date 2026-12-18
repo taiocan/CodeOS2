@@ -37,7 +37,20 @@ def mandatory(contract, mode):
 
 
 def maintenance_scope(prefix):
-    return (f"{prefix}/acceptance/", f"{prefix}/contract.json")
+    return (f"{prefix}/acceptance/", f"{prefix}/contract.json", f"{prefix}/intent.md")
+
+
+def new_project(base, candidate, changed):
+    # Registration: every change lies in one project directory that does not exist at the baseline,
+    # and the candidate gives it a contract. It never extends to existing projects or framework paths.
+    names = {name.split("/")[1] for name in changed if name.startswith("projects/") and name.count("/") >= 2}
+    if len(names) != 1:
+        return ()
+    prefix = f"projects/{names.pop()}"
+    exists = subprocess.run(["git", "cat-file", "-e", f"{base}:{prefix}"], capture_output=True).returncode == 0
+    contract = subprocess.run(["git", "cat-file", "-e", f"{candidate}:{prefix}/contract.json"],
+                              capture_output=True).returncode == 0
+    return () if exists or not contract else (f"{prefix}/",)
 
 
 def within_scope(changed, scopes):
@@ -62,6 +75,7 @@ def inspect(project, base, candidate, mode):
         require(prefix == "projects/reservations", "Framework verification requires the reservations reference oracle")
         scopes = ("codeos2/", "tests/", "spec/", "scripts/", ".vscode/tasks.json",
                   ".github/workflows/accept.yml", "README.md", "charter.md", "DONE.md")
+        scopes = new_project(base, candidate, changed) or scopes
     elif mode == "maintenance":
         scopes = maintenance_scope(prefix)
     else:
