@@ -1,0 +1,10 @@
+{
+  "intent": "Authoritative product intent: projects/evidenceatlas/intent.md.",
+  "interface": "Python standard library web application; entry server.py. It listens on 127.0.0.1, on the port in environment variable PORT (default 8080), and keeps all state under the directory in EVIDENCEATLAS_DATA (default /data), which survives restarts. GET / returns an HTML page with a POST form containing a field named question, and links to the page of every submitted request. Submitting the form with standard form encoding creates a request and redirects (303) to that request's own HTML page. A request page shows the submitted question as text (never interpreted as HTML) and marks the request status on an element with attribute data-status, one of queued, running, done or failed. A failed request shows a human-readable reason and keeps its question. When the research engine is unavailable or fails, the request becomes failed. A done request opens its generated article in the browser. Requests, statuses and articles survive restarts. Generated article HTML is untrusted content: it is served so that it cannot run scripts, load remote resources, embed other pages or submit forms, while its own styles, inline graphics, internal navigation and links to sources keep working. Research runs the Codex CLI on the owner's ChatGPT subscription with web search, under Codex's native permission profile: the research process cannot read the Codex login or home directory, has no shell network access and writes only inside its own work directory; no other credentials are used and there is no paid fallback. The product documents how its research engine is configured and invoked.",
+  "checks": [
+    "journey"
+  ],
+  "runtime": "python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
+  "entry": "server.py",
+  "maintainer_signers": "codeos2-maintainer ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdETuvtQy1ApkOkr+Md3g9EoxqsmC3BwoqvZiJVkbtd"
+}
