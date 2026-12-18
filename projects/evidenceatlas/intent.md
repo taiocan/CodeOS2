@@ -190,3 +190,69 @@ From the initial mission direction:
 Subsequent owner refinement:
 
 > html design should be a bit more adventourous signaling new times (startupy with some more daring design elements)
+
+---
+
+## Amendment 1 — Editorial evolution and long-term strategy (owner, 2026-12-18)
+
+Added after the first researched article. Sections 1–11 and the agreed visual direction remain in force.
+
+### Objective
+
+Improve EvidenceAtlas from a technically capable article generator into a decision-intelligence product that minimizes reader effort while maximizing understanding, intellectual stimulation and decision usefulness.
+
+### Editorial improvements
+
+1. **Decision relevance.** Establish the underlying question, the business problem, its significance and the decision the reader needs to understand. Prioritize information that materially contributes to that purpose.
+
+2. **Progressive understanding.** Explain the situation and fundamental mechanisms before introducing detailed evidence, specialized terminology, calculations or examples. Never assume that the reader already understands the conceptual relationships that the article is meant to explain.
+
+3. **Alternative solutions.** Explore meaningful alternative approaches before concentrating on particular cases. Explain how each approach works, its feasibility, economic implications, risks and strategic potential.
+
+4. **Economic clarity.** Separate observed economic evidence from derived calculations and hypothetical scenarios. Explain assumptions and their justification. Prioritize decision-relevant comparisons, ranges, break-even conditions and long-term benefit multiplication. Do not manufacture numerical precision where evidence is insufficient.
+
+5. **Plain English.** Apply ASD-STE100-inspired principles where appropriate. Use short, clear sentences, consistent terminology, one principal idea per paragraph and gradual explanation. Define unfamiliar terms before relying on them. Prefer two to four sentences per paragraph. Do not enforce formal STE compliance or arbitrary readability thresholds.
+
+6. **Guided learning.** Use Socratic-inspired explanations for complex or counterintuitive concepts. Develop questions and answers in a logical sequence that helps the reader derive understanding. Do not substitute superficial rhetorical questions for explanation.
+
+7. **Visual reasoning.** Use explanatory diagrams, comparisons, charts, schematics and structured examples where they reduce cognitive effort. Introduce the meaning and context of numerical visualizations before presenting derived figures.
+
+8. **Layered presentation.** Provide an executive answer, progressively developed context, alternative solutions, economic and risk assessment, decision implications and accessible supporting detail. Adapt the structure to the topic rather than impose identical sections.
+
+The governing editorial principle is: minimize the effort required to understand an important subject without sacrificing depth, accuracy or intellectual honesty.
+
+### Long-term strategy
+
+Develop EvidenceAtlas progressively toward compounding decision intelligence rather than individual article generation alone.
+
+Evaluate opportunities to:
+
+- Preserve verified knowledge and connect findings across research topics.
+- Detect contradictions and outdated evidence.
+- Learn which analytical and presentation approaches genuinely improve owner understanding.
+- Identify emerging relationships, opportunities and consequential research questions.
+- Support longitudinal understanding of important business and technological developments.
+
+Treat these as strategic hypotheses, not immediate development requirements.
+
+Periodically compare EvidenceAtlas against direct use of the strongest available generic model:
+
+A. The original research question alone.
+B. The same question with the canonical EvidenceAtlas editorial instructions.
+C. The EvidenceAtlas application.
+
+Assess decision usefulness, comprehension, evidence reliability, originality, human effort and resource consumption.
+
+Retain additional application functionality only where it establishes meaningful value beyond direct model use.
+
+Do not introduce a knowledge graph, additional agents, complex verification machinery or orchestration mechanisms without demonstrated necessity.
+
+### Constraints
+
+Preserve existing Trust guarantees and the minimum sufficient architecture.
+
+Do not expand publishing scope.
+
+Do not develop speculative infrastructure.
+
+Progress through direct human experience, consolidated feedback and trusted autonomous evolution.
